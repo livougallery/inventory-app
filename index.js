@@ -98,6 +98,7 @@ function createApp(options = {}) {
   app.use('/api/purchase-orders', require('./features/purchase-order/backend/routes'));
   app.use('/api/currencies', require('./features/currency/backend/routes'));
   app.use('/api/register-produk', require('./features/register-produk/backend/routes'));
+  app.use('/api/fulfillment', require('./features/fulfillment/backend/routes'));
   app.use('/api', require('./routes/api'));
 
   // Authentication routes (handles login/register/logout)
@@ -199,6 +200,36 @@ function createApp(options = {}) {
   app.use('/admin/currencies', require('./routes/currencies'));
 
   // Serve Vite static assets BEFORE catch-all (MUST have correct MIME types)
+  // Gzip untuk bundle JS/CSS (tanpa dep baru, pakai zlib bawaan Node).
+  // Alasan (2026-10-26): proxy tunnel localhost.run memotong download bundle
+  // 1,1 MB yang tidak terkompresi (putus di tengah, halaman jadi blank putih
+  // berjudul "frontend"). Versi gzip (~300 KB) lewat dengan utuh. Kalau ada
+  // header Range, lewatkan ke static biasa supaya resume tetap jalan.
+  const _gzipCache = new Map();
+  app.use('/assets', (req, res, next) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+    if (req.headers.range) return next();
+    if (!/\.(js|css)$/.test(req.path)) return next();
+    const accept = req.headers['accept-encoding'] || '';
+    if (!/gzip/.test(accept)) return next();
+    const fs = require('fs');
+    const zlib = require('zlib');
+    const file = path.join(__dirname, 'frontend/dist/assets', req.path);
+    if (!file.startsWith(path.join(__dirname, 'frontend/dist/assets'))) return next();
+    let stat;
+    try { stat = fs.statSync(file); } catch { return next(); }
+    const hit = _gzipCache.get(file);
+    let buf = hit && hit.mtime === stat.mtimeMs ? hit.buf : null;
+    if (!buf) {
+      try { buf = zlib.gzipSync(fs.readFileSync(file), { level: 9 }); } catch { return next(); }
+      _gzipCache.set(file, { buf, mtime: stat.mtimeMs });
+    }
+    res.set('Content-Encoding', 'gzip');
+    res.set('Content-Type', req.path.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8');
+    res.set('Cache-Control', 'public, max-age=0');
+    if (req.method === 'HEAD') return res.end();
+    return res.send(buf);
+  });
   app.use('/assets', express.static(path.join(__dirname, 'frontend/dist/assets')));
 
   // CATCH-ALL: Serve SPA for any unmatched route that's in SPA_ROUTES
