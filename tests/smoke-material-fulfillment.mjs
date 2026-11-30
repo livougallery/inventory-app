@@ -31,6 +31,9 @@
  *                     check anti-regresi untuk akar bug tombol "Pembelian
  *                     Material" yang diam karena `semua` hanya diturunkan dari
  *                     KARTU_PO
+ *  10. Discussion    : tiga panel — tombol Discussion ada saat panel tertutup,
+ *                     pesan contoh + kolom ketik + tombol cepat muncul hanya
+ *                     saat panel dibuka (fany 2026-11-10)
  *
  * Cara pakai (dari folder `frontend/`):
  *   node ../tests/smoke-material-fulfillment.mjs
@@ -91,7 +94,7 @@ import {
 // Aksi kosong: yang diperiksa di sini markup-nya, bukan efek sampingnya.
 const aksi = {
   buka: () => {}, tutup: () => {}, buat: () => {}, tandaiDatang: () => {},
-  lanjutStage: () => {}, selesaikan: () => {}, simpan: () => {},
+  lanjutStage: () => {}, selesaikan: () => {}, simpan: () => {}, kirimDiskusi: () => {},
 };
 const state = { pindah: {}, datang: {}, sunting: {}, terbukaId: null };
 
@@ -119,6 +122,7 @@ export const popupPerStage = Object.fromEntries(
         stageBerikutnya={PAPAN_PO[PAPAN_PO.findIndex((x) => x.id === s.id) + 1]}
         onstageDatang={{}}
         aksi={aksi}
+        onToggleChat={() => {}}
       />
     )];
   })
@@ -139,6 +143,24 @@ export const popupDiterimaLengkap = renderToStaticMarkup(
     aksi={aksi}
   />
 );
+
+// Popup dengan panel Discussion DIBUKA (kartu po-01 punya diskusi contoh):
+// panelnya harus menampilkan pesan contoh + kolom ketik + tombol cepat.
+// Render terpisah dari popupPerStage — panel tertutup di sana, jadi pesan
+// tidak boleh muncul di sana (dicek di bawah).
+const kDiskusi = KARTU_PO.find((k) => (k.diskusi ?? []).length > 0) ?? KARTU_PO[0];
+export const popupDiskusi = renderToStaticMarkup(
+  <IsiPopup
+    kartu={kDiskusi}
+    stage={PAPAN_PO.find((s) => s.id === kDiskusi.stage)}
+    stageBerikutnya={PAPAN_PO[PAPAN_PO.findIndex((x) => x.id === kDiskusi.stage) + 1]}
+    onstageDatang={{}}
+    aksi={aksi}
+    chatOpen
+    onToggleChat={() => {}}
+  />
+);
+export const pesanContohDiskusi = kDiskusi.diskusi?.[0]?.teks ?? '';
 
 // Kartu yang belum pindah harus tetap di stage-nya, dan yang sudah dipindah
 // harus pindah — ini yang membuat papan dan tabel "Daftar PO" bisa hidup dari
@@ -478,7 +500,7 @@ const {
   hakIsi, labelStageTabel, labelStageTanpaPapan,
   formBaru, posisiBagianForm, munculDiForm, fieldForm, judulForm,
   kartuDariForm, tahapKartuDariForm, gabungan, NAMA_ITEM_UJI, QTY_ITEM_UJI, NO_PO_UJI,
-  papanDenganKartuBaru,
+  papanDenganKartuBaru, popupDiskusi, pesanContohDiskusi,
   KARTU_PO, PAPAN_PO, judulPopup,
 } = m;
 
@@ -734,6 +756,31 @@ for (const t of ['Harga', 'Total', 'Subtotal']) {
     ? ok(`kolom "${t}" ada`)
     : salah(`kolom "${t}"`, 'tidak ditemukan - owner menetapkan harga/total/subtotal wajib ada');
 }
+
+// ===== Discussion (tiga panel, fany 2026-11-10) =====
+//
+// Panel kanan hanya ada saat dibuka: popup tertutup (popupPerStage) boleh
+// menampilkan tombol "Discussion", tapi TIDAK BOLEH menampilkan isi pesannya.
+// Popup terbuka (popupDiskusi) harus menampilkan pesan contoh + kolom ketik +
+// tombol cepat tahap itu.
+popupDiajukan.includes('Discussion')
+  ? ok('tombol Discussion ada di panel tengah saat panel tertutup')
+  : salah('tombol Discussion', 'tidak ditemukan di popup');
+const pesanContoh = pesanContohDiskusi;
+popupDiajukan.includes(pesanContoh)
+  ? salah('pesan diskusi bocor', 'pesan tampil padahal panel Discussion tertutup')
+  : ok('pesan diskusi tidak tampil saat panel tertutup');
+popupDiskusi.includes('Discussion') && popupDiskusi.includes(pesanContoh)
+  ? ok('panel Discussion menampilkan pesan contoh saat dibuka')
+  : salah('panel Discussion', 'pesan contoh tidak ditemukan saat panel dibuka');
+popupDiskusi.includes('Tulis pesan')
+  ? ok('kolom ketik diskusi ada')
+  : salah('kolom ketik diskusi', 'tidak ditemukan');
+// "Setujui" harus muncul DUA kali: tombol footer + tombol cepat di diskusi.
+// Sekali saja berarti tombol cepatnya hilang (footer selalu ada).
+(popupDiskusi.split('Setujui').length - 1 >= 2)
+  ? ok('tombol cepat "Setujui" ada di diskusi (tahap Diajukan)')
+  : salah('tombol cepat diskusi', '"Setujui" hanya muncul sekali — tombol cepat di diskusi hilang');
 
 // ===== 4. Hak isi per tahap (keputusan owner 28 September 2026) =====
 
@@ -1085,11 +1132,12 @@ crumbs.includes('Progress') && crumbs.indexOf('Progress') < crumbs.indexOf('Mate
   ? ok('breadcrumb menaruh section sebelum nama halaman')
   : salah('breadcrumb', 'tidak menyebut section-nya, atau urutannya terbalik');
 
-// Banner pratinjau: halaman ini belum terhubung ke database, dan itu
-// harus terlihat — bukan halaman yang tampak sudah jadi.
-halaman.includes('belum terhubung') || halaman.includes('Belum terhubung')
-  ? ok('banner pratinjau terpasang')
-  : salah('banner pratinjau', 'tidak ada peringatan bahwa halaman belum terhubung ke database');
+// Banner pratinjau: DIHAPUS dari papan ini (fany 2026-11-10) — deskripsi
+// panjang bikin tampilan tidak bersih. Halaman tidak boleh lagi menyebut
+// dirinya belum terhubung ke database.
+!halaman.includes('belum terhubung') && !halaman.includes('Belum terhubung') && !halaman.includes('Pratinjau tampilan')
+  ? ok('banner pratinjau sudah dihapus dari papan ini')
+  : salah('banner pratinjau', 'masih ada tulisan bahwa halaman belum terhubung ke database');
 
 // ===== 8. Stage =====
 
