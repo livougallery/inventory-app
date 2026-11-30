@@ -529,6 +529,11 @@ router.put('/products/register/:id/bom', requireAuth, validateToken, async (req,
     karet: 'aksesoris',
     renda: 'aksesoris',
     'kain pelapis': 'aksesoris',
+    'benang jahit': 'aksesoris',
+    'benang obras': 'aksesoris',
+    pita: 'aksesoris',
+    'kain keras': 'aksesoris',
+    'kain furing': 'aksesoris',
   };
   const sudah = new Set();
   for (const item of keputusan) {
