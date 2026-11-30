@@ -24,16 +24,89 @@ tmp/server.log
 tmp/probe-*
 tmp/*.pid
 
+# Berkas yang diunggah pengguna (foto nota PO, foto material) — data, bukan
+# kode. Direktori ini dibuat otomatis saat boot oleh services/photoUpload.js,
+# jadi tidak perlu ikut ter-commit. Tanpa ini, setiap foto yang diunggah akan
+# muncul sebagai perubahan yang belum di-commit.
+uploads/*
+!uploads/.gitkeep
+
 # Skrip smoke test & inspeksi DB sekali pakai di tmp/
 # (tmp/dump-postgres.js sengaja TIDAK masuk: itu alat backup yang dipakai rutin)
+#
+# PELAJARAN 2026-09-14: aturan tmp/smoke-*.cjs sempat menyembunyikan tiga skrip
+# smoke Vendors yang TIDAK punya duplikat di tests/ — satu-satunya verifikasi UI
+# halaman itu, dan karena terabaikan git, sekali terhapus ia hilang permanen.
+# Ketiganya sudah dipindah ke tests/. Kalau sebuah skrip masih berguna, ia
+# TIDAK boleh tinggal di tmp/ dengan pola yang diabaikan di sini.
 tmp/smoke/
 tmp/smoke-*.cjs
 tmp/check-*.js
 tmp/reset-*.js
 tmp/*.patch
 
+# Draf pesan commit & body PR — artefak sekali pakai saat menyiapkan commit.
+# Sengaja TIDAK meng-ignore seluruh tmp/: skrip di sana sudah terlacak dan
+# masih dipakai (tmp/dump-postgres.js untuk backup, tmp/mutate-*.js untuk uji
+# mutasi). Meng-ignore direktori utuhnya tidak menghapus berkas yang sudah
+# terlacak itu, tetapi akan membuatnya tampak seperti belum ada — dan skrip
+# baru di tmp/ akan tersembunyi dari `git status` tanpa disadari.
+tmp/commit-msg-*.txt
+tmp/pr-*-body.md
+tmp/pr-body.md
+
+# Berkas bantuan sekali pakai: diawali underscore, jadi langsung kelihatan
+# beda dari skrip yang memang dipakai rutin.
+
+tmp/_*
+
+# Skrip debug sekali pakai (server mainan yang menyajikan dist/index.html).
+# Semuanya terlacak sampai 2026-09-14; pola ini mencegah yang serupa menumpuk.
+tmp/debug-*.js
+tmp/test-*.js
+
+# Profil Chrome bekas screenshot otomatis (Playwright/Puppeteer) — JANGAN commit.
+#
+# Ini bukan sekadar sampah: isinya `Default/Network/Cookies`, `Default/Login
+# Data`, `Default/History`, dan `Local Storage/` — cookie sesi, kredensial
+# tersimpan, dan riwayat penjelajahan. Repo ini PUBLIK, jadi satu `git add -A`
+# yang menyapunya masuk berarti membocorkan seluruh isi profil browser.
+#
+# Ditambahkan 2026-10-21 setelah 200+ berkas profil muncul sebagai untracked
+# (sisa `--user-data-dir` yang tidak pernah dibersihkan). Kalau butuh profil
+# untuk browser otomatis, arahkan ke luar repo atau hapus setelah selesai.
+tmp/chrome-ss-profile/
+tmp/HeadlessChrome*/
+tmp/chrome_*/
+tmp/*.tmp
+
+# Hasil debug sekali pakai di root & tmp/: dump, diff, tangkapan console, dan
+# hasil mutasi. Semuanya keluaran perintah, bukan sumber.
+/.tmp-*
+*.bak
+tmp/*.txt
+tmp/*.png
+tmp/*.diff
+
 # Frontend build output
 frontend/dist/
+frontend/dist-artifact/
+frontend/dist-presentasi/
+
+# Berkas bantuan smoke test, ditulis ke frontend/ karena vite membacanya
+# relatif ke sana. Namanya unik per proses (`_smoke-kanban-<acak>.*`) dan
+# dibersihkan lewat handler `exit` — tapi handler itu TIDAK jalan kalau
+# prosesnya dibunuh paksa (SIGKILL, task manager, pipa PowerShell yang
+# ditutup). Tanpa aturan ini, sisa berkasnya muncul sebagai untracked dan
+# `git add -A` akan menyapunya masuk commit — persis kesalahan yang paling
+# mudah terjadi saat menyiapkan commit setelah menjalankan test.
+frontend/_smoke-kanban-*
+
+# Probe sekali pakai juga ditulis ke frontend/ dengan pola `_<nama>.mjs` dan
+# hilang setelah exit — aturan `_smoke-kanban-*` di atas tidak menutupnya, dan
+# dua probe ini sempat muncul sebagai untracked setelah saya menghapus
+# 2026-09-25. Satu baris lagi untuk seluruhnya, bukan satu baris per nama.
+frontend/_probe-*
 
 # Local debug artifacts (server logs, curl output, throwaway tests) — jangan commit
 *.log

@@ -11,21 +11,18 @@ const expressLayouts = require('express-ejs-layouts');
 const PORT = 3000;
 
 const db = require('./db');
+// Diimpor di sini supaya direktori upload-nya DIBUAT saat boot, dan supaya
+// jalur yang disajikan di bawah ini persis sama dengan yang dipakai saat
+// menyimpan. Dua jalur yang ditulis terpisah bisa berbeda pendapat — dan
+// perbedaannya baru terasa sebagai foto yang tersimpan tapi tidak tampil.
+const photoUpload = require('./services/photoUpload');
 
 function createApp(options = {}) {
-  console.log('[createApp] Starting');
   const app = express();
-
-  // DEBUG: Log ALL requests for debugging
-  app.use((req, res, next) => {
-    console.log(`⚡ ${req.method} ${req.path}`);
-    next();
-  });
 
   // Body parsing middleware (MUST be before auth routes)
   app.use(express.urlencoded({ extended: true }));
   app.use(express.json());
-  console.log('[createApp] Body parsing middleware added');
 
   // Session middleware - MUST come BEFORE everything
   // Start with in-memory store (or injected test store); switch to PgSession
@@ -54,6 +51,7 @@ function createApp(options = {}) {
     }
   };
   console.log('[createApp] Session middleware added');
+  }));
 
   // SPA routes only - exclude login (handled by EJS forms + auth routes)
   const SPA_ROUTES = new Set([
@@ -66,52 +64,68 @@ function createApp(options = {}) {
     '/products',
     '/purchase-orders',
     '/production-batches',
-    '/hpp'
+    '/hpp',
+    // 7 modul pratinjau (daftar kolom owner, 7 September 2026).
+    // Wajib didaftarkan di sini: catch-all hanya menyajikan SPA untuk rute
+    // yang ada di set ini, jadi rute React yang tidak terdaftar menjawab 404
+    // meski sudah ada di App.tsx.
+    '/modul/material',
+    // Prototipe reui Data Grid (bandingkan dengan /modul/material).
+    '/modul/material-grid',
+    '/modul/product',
+    '/modul/whitelabel',
+    // Register Produk — section REGISTER, halaman sendiri (bukan bagian dari
+    // /modul/product): yang dibaca di sana angka stok per varian.
+    '/modul/register-produk',
+    // Papan kanban Production Fulfillment, di section Progress.
+    '/modul/production-fulfillment',
+    // Tabel 40 kolomnya — halaman TERPISAH sejak papan dipindah ke Progress.
+    // Dua rute, bukan satu dengan saklar: keduanya menjawab pertanyaan berbeda.
+    '/modul/production-fulfillment-table',
+    '/modul/hpp-baru',
+    // Hasil HPP per KARTU (10 Production + 8 White Label) — beda butir dari
+    // /modul/hpp-baru yang per SHIPMENT.
+    '/modul/hpp-harga-jual',
+    '/modul/barang-datang',
+    '/modul/bom-hpp',
+    // Material Fulfillment — halaman yang diisi dari ticket 11e. Tanpa baris ini
+    // rute ada di App.tsx tapi dijawab 404, persis seperti yang dicegat
+    // tests/spaRoutes.test.js.
+    '/modul/material-fulfillment'
   ]);
-  console.log('[createApp] SPA_ROUTES created (no /login):', SPA_ROUTES.size);
-  console.log('[createApp] SPA_ROUTES created (no /login):', SPA_ROUTES.size);
-  console.log('[createApp] /dashboard in SPA_ROUTES?', SPA_ROUTES.has('/dashboard'));
 
-  console.log('[createApp] About to load CSRF middleware...');
 
   try {
     const { generateToken } = require('./middleware/csrf');
-    console.log('[createApp] CSRF loaded successfully');
     app.use(generateToken);
-    console.log('[createApp] CSRF middleware applied');
   } catch (e) {
     console.error('[createApp] CSRF ERROR:', e.message);
     throw e;
   }
 
   // Error view setup - MUST come before any route handlers
-  console.log('[createApp] Setting up EJS layouts...');
   app.use(expressLayouts);
   app.set('layout', 'layout');
   app.set('layout extractScripts', true);
   app.set('view engine', 'ejs');
   app.set('views', path.join(__dirname, 'views'));
-  console.log('[createApp] EJS layout setup complete');
 
   // API routes (JSON endpoints) - these should NOT be affected by SPA serving
-  console.log('[createApp] Loading API routes...');
   app.use('/api/materials', require('./features/material/backend/routes'));
   app.use('/api/negara', require('./features/negara/backend/routes'));
   app.use('/api/vendors', require('./features/vendor/backend/routes'));
   app.use('/api/purchase-orders', require('./features/purchase-order/backend/routes'));
   app.use('/api/currencies', require('./features/currency/backend/routes'));
+  app.use('/api/register-produk', require('./features/register-produk/backend/routes'));
+  app.use('/api/fulfillment', require('./features/fulfillment/backend/routes'));
   app.use('/api', require('./routes/api'));
-  console.log('[createApp] API routes registered');
 
   // Authentication routes (handles login/register/logout)
   // MUST come before SPA middleware to handle form submissions
-  console.log('[createApp] Registering auth routes...');
   const authRoutes = require('./routes/auth');
   app.use(authRoutes);
-  console.log('[createApp] ✅ Auth routes registered with router:', typeof authRoutes);
 
   // Serve login page as EJS (alternative to mounted route if needed)
-  console.log('[createApp] Setting up login route...');
   app.get('/login', (req, res) => {
     res.render('auth/login', {
       user: null,
@@ -119,10 +133,8 @@ function createApp(options = {}) {
       csrfToken: req.csrfToken ? req.csrfToken() : ''
     });
   });
-  console.log('[createApp] Login route registered');
 
   // WORKAROUND: Explicit handlers for problematic routes that Express isn't routing properly
-  console.log('[createApp] Adding explicit catch-all handler for unmatched paths...');
 
   const serveSPA = (req, res, next) => {
     const fs = require('fs');
@@ -130,7 +142,6 @@ function createApp(options = {}) {
     const distPath = pathModule.join(__dirname, 'frontend/dist/index.html');
 
     if (require('fs').existsSync(distPath)) {
-      console.log(`[EXPLICIT SERVE] Serving SPA for ${req.path}`);
       return res.sendFile(distPath);
     }
     next();
@@ -142,21 +153,42 @@ function createApp(options = {}) {
   app.get('/pembelian-material', serveSPA);
   app.get('/bom', serveSPA);
   app.get('/dashboard', serveSPA); // Add dashboard to serve SPA
-  console.log('[createApp] Explicit handlers added for /master-data, /bom, and /dashboard');
+
+  // Berkas yang diunggah (foto nota PO, foto material) — HARUS SEBELUM
+  // middleware SPA dan catch-all di bawah.
+  //
+  // Posisi ini yang menentukan semuanya. Awalnya ia dipasang setelah
+  // catch-all, dan akibatnya tidak pernah tercapai: permintaan ke /uploads/
+  // lebih dulu dijawab catch-all dengan index.html milik React (404 ber-HTML).
+  // Berkasnya tersimpan, baris databasenya ada, kolom fotonya terisi — dan
+  // gambarnya tidak pernah muncul. Persis keadaan foto produk hari ini, karena
+  // uploads/ tidak pernah di-mount sama sekali sebelum tiket ini.
+  //
+  // maxAge diset karena nama berkasnya mengandung cap waktu dan bagian acak:
+  // nama tertentu tidak pernah berubah isinya, jadi aman di-cache lama. Foto
+  // yang diganti mendapat nama baru, bukan isi baru.
+  app.use(
+    '/uploads',
+    express.static(photoUpload.UPLOAD_DIR, {
+      maxAge: '30d',
+      // Jangan mengizinkan penyajian selain berkas biasa: index bawaan
+      // express.static akan mendaftar isi direktori, yang memperlihatkan
+      // seluruh nama berkas yang diunggah.
+      index: false,
+      dotfiles: 'deny',
+    })
+  );
 
   // SPA middleware - serves React build for migrated routes ONLY
   // This must come AFTER login route but BEFORE dashboard route
-  console.log('[createApp] About to add SPA middleware...');
 
   app.use((req, res, next) => {
-    console.log(`[SPA EXEC] Intercepted: ${req.method} ${req.path}`);
 
     const fs = require('fs');
     const pathModule = require('path');
     const distPath = pathModule.join(__dirname, 'frontend/dist/index.html');
 
     if (!fs.existsSync(distPath)) {
-      console.log(`[SPA EXEC] ERROR: Cannot find dist at ${distPath}`);
       return next();
     }
 
@@ -164,22 +196,21 @@ function createApp(options = {}) {
                       SPA_ROUTES.has(req.path + '/') ||
                       SPA_ROUTES.has(req.path.replace(/\/$/, ''));
 
-    console.log(`[SPA EXEC] SPA_ROUTES.size=${SPA_ROUTES.size}, exact=${SPA_ROUTES.has(req.path)}, withSlash=${SPA_ROUTES.has(req.path + '/')}, strip=${SPA_ROUTES.has(req.path.replace(/\/$/, ''))}`);
 
     if (isMigrated) {
-      console.log(`[SPA SERVING] Sending ${req.path}`);
       return res.sendFile(distPath);
     }
 
-    console.log(`[SPA NOT MATCH] Passing to next()`);
     next();
   });
 
-  console.log('[createApp] SPA middleware added SUCCESSFULLY');
 
   // DASHBOARD ROUTE REMOVED - All routes now handled by React SPA
-  console.log('[createApp] Dashboard EJS route REMOVED - served by React SPA only');
-  // app.use('/dashboard', require('./routes/dashboard')); // DISABLED
+  // Controller EJS-nya sudah dihapus (tiket 02). Baris commented-out ini
+  // sengaja dibiarkan sebagai penjelasan bahwa keputusan "React saja" itu
+  // disengaja -- jangan dipulihkan hanya karena `/dashboard` terlihat
+  // seperti mau memakai route EJS.
+  // (Lihat juga app.get('/dashboard', serveSPA) di atas.)
 
   // Backend EJS routes (fallback for non-migrated or API endpoints)
   app.use('/purchase-imports', require('./routes/purchase-imports'));
@@ -188,6 +219,36 @@ function createApp(options = {}) {
   app.use('/admin/currencies', require('./routes/currencies'));
 
   // Serve Vite static assets BEFORE catch-all (MUST have correct MIME types)
+  // Gzip untuk bundle JS/CSS (tanpa dep baru, pakai zlib bawaan Node).
+  // Alasan (2026-10-26): proxy tunnel localhost.run memotong download bundle
+  // 1,1 MB yang tidak terkompresi (putus di tengah, halaman jadi blank putih
+  // berjudul "frontend"). Versi gzip (~300 KB) lewat dengan utuh. Kalau ada
+  // header Range, lewatkan ke static biasa supaya resume tetap jalan.
+  const _gzipCache = new Map();
+  app.use('/assets', (req, res, next) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+    if (req.headers.range) return next();
+    if (!/\.(js|css)$/.test(req.path)) return next();
+    const accept = req.headers['accept-encoding'] || '';
+    if (!/gzip/.test(accept)) return next();
+    const fs = require('fs');
+    const zlib = require('zlib');
+    const file = path.join(__dirname, 'frontend/dist/assets', req.path);
+    if (!file.startsWith(path.join(__dirname, 'frontend/dist/assets'))) return next();
+    let stat;
+    try { stat = fs.statSync(file); } catch { return next(); }
+    const hit = _gzipCache.get(file);
+    let buf = hit && hit.mtime === stat.mtimeMs ? hit.buf : null;
+    if (!buf) {
+      try { buf = zlib.gzipSync(fs.readFileSync(file), { level: 9 }); } catch { return next(); }
+      _gzipCache.set(file, { buf, mtime: stat.mtimeMs });
+    }
+    res.set('Content-Encoding', 'gzip');
+    res.set('Content-Type', req.path.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8');
+    res.set('Cache-Control', 'public, max-age=0');
+    if (req.method === 'HEAD') return res.end();
+    return res.send(buf);
+  });
   app.use('/assets', express.static(path.join(__dirname, 'frontend/dist/assets')));
   app.use(express.static(path.join(__dirname, 'frontend/dist')));
   app.use(express.static(path.join(__dirname, 'public')));
@@ -195,7 +256,6 @@ function createApp(options = {}) {
   // CATCH-ALL: Serve SPA for any unmatched route that's in SPA_ROUTES
   // This MUST come AFTER all explicit routes including static assets
   app.use((req, res, next) => {
-    console.log(`[CATCH-ALL] ${req.method} ${req.path}`);
 
     const fs = require('fs');
     const pathModule = require('path');
@@ -208,7 +268,6 @@ function createApp(options = {}) {
                         SPA_ROUTES.has(req.path.replace(/\/$/, ''));
 
       if (isMigrated) {
-        console.log(`[CATCH-ALL SERVING SPA] ${req.path}`);
         return res.sendFile(distPath);
       }
     }
@@ -220,7 +279,6 @@ function createApp(options = {}) {
                         SPA_ROUTES.has(req.path.replace(/\/$/, ''));
 
       if (isMigrated) {
-        console.log(`[CATCH-ALL SERVING SPA] ${req.path}`);
         return res.sendFile(distPath);
       }
     }
@@ -297,7 +355,6 @@ async function seedDefaults() {
 // sudah bootstrap schema `test`, dan side effect ke DB runtime tidak boleh
 // terjadi saat test.
 if (require.main === module) {
-  console.log('[BOOT] require.main === module is TRUE');
   (async () => {
     const dbReady = await db.verifyConnection();
     if (dbReady) {
@@ -314,6 +371,15 @@ if (require.main === module) {
       }
     } else {
       console.warn('[BOOT] Running with in-memory mock database & session store');
+    try {
+      await db.bootstrapSchema();
+      await seedDefaults();
+      app.listen(PORT, () => {
+        console.log(`[SERVER LISTEN] Listening on http://localhost:${PORT}`);
+      });
+    } catch (err) {
+      console.error('[FATAL] Boot failed:', err.message);
+      process.exit(1);
     }
     app.listen(PORT, '0.0.0.0', () => {
       console.log(`[SERVER LISTEN] Listening on http://0.0.0.0:${PORT}`);
