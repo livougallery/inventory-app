@@ -1,5 +1,10 @@
-import { useMemo, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react';
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -11,7 +16,17 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { Plus, Trash2, Upload } from 'lucide-react';
+import { ArrowUp, ChevronDown, ChevronUp, MessageSquare, Plus, Search, Trash2, Upload, X } from 'lucide-react';
+import { cn } from '@/lib/utils';
+import {
+  inisialNama,
+  sorotTeks,
+  stageBreaker,
+  teksCari,
+  warnaBreaker,
+  warnaPengirim,
+} from '@/lib/diskusi';
+import type { PesanDiskusi } from '../production-fulfillment/data-kanban';
 import { BadgeDatang } from './KartuPo';
 import type { BarisItem, KartuPo, RingkasanDatang, StagePapan } from './data-po';
 import {
@@ -75,6 +90,8 @@ export interface AksiPo {
   selesaikan: (kartu: KartuPo) => void;
   /** Simpan perubahan isian popup kembali ke kartu. */
   simpan: (kartu: KartuPo) => void;
+  /** Tambah satu pesan ke diskusi kartu ini. */
+  kirimDiskusi: (kartu: KartuPo, isi: string) => void;
 }
 
 // ===== Gabung perubahan =====
@@ -630,12 +647,17 @@ export function IsiPopup({
   stageBerikutnya,
   onstageDatang,
   aksi,
+  chatOpen,
+  onToggleChat,
 }: {
   kartu: KartuPo;
   stage: StagePapan | undefined;
   stageBerikutnya: StagePapan | undefined;
   onstageDatang: Record<string, string[]>;
   aksi: AksiPo;
+  /** Panel Discussion kanan tampil — dikendalikan tombol Discussion di kanan judul "Item Material" di panel tengah. */
+  chatOpen?: boolean;
+  onToggleChat?: () => void;
 }) {
   const [sunting, setSunting] = useState<KartuPo | null>(null);
   const [workcodeBaru, setWorkcodeBaru] = useState('');
@@ -672,6 +694,32 @@ export function IsiPopup({
   // menentukan isinya masih bisa ditambah.
   const bolehUnggahFoto = bolehUnggah && stage?.id === 'dipesan';
 
+  // Diskusi dibaca dari prop `kartu` (state halaman, selalu segar), BUKAN
+  // dari `form`: pesan yang dikirim dari popup ini menulis state halaman,
+  // dan kalau `form` sedang menahan suntingan lokal, diskusi di dalamnya
+  // sudah basi. Alasan yang sama untuk `kartuSimpan`: setiap aksi yang
+  // mengembalikan kartu ke halaman memakai diskusi segar dari prop, supaya
+  // pesan yang baru dikirim tidak tertimpa suntingan yang belum disimpan.
+  const kartuSimpan: KartuPo = { ...form, items, diskusi: kartu.diskusi ?? form.diskusi };
+
+  // Tombol cepat di Discussion = aksi maju utama tahap ini (pola yang sama
+  // dengan footer): Diajukan -> Setujui, Diterima -> Tandai Selesai (gerbang
+  // yang lebih ketat, yang benar-benar menutup PO), sisanya Lanjut ke tahap
+  // berikut. Di tahap terakhir tidak ada tombol.
+  const labelLanjutDiskusi =
+    stage?.id === 'diajukan'
+      ? 'Setujui'
+      : stage?.id === 'diterima'
+        ? 'Tandai Selesai'
+        : stageBerikutnya
+          ? `Lanjut ke ${stageBerikutnya.label}`
+          : undefined;
+  const bolehLanjutDiskusi = stage?.id === 'diterima' ? bisaSelesaikan : bisaLanjut;
+  const lanjutDiskusi = () => {
+    if (stage?.id === 'diterima') aksi.selesaikan(kartuSimpan);
+    else aksi.lanjutStage(kartuSimpan);
+  };
+
   // Arrow, bukan `function` — fungsi yang di-hoist dibaca TypeScript memakai
   // tipe deklarasinya, bukan tipe yang sudah dipersempit oleh `if (!form)`
   // di atas, jadi `form`-nya kembali jadi bisa `null` di dalamnya.
@@ -680,9 +728,16 @@ export function IsiPopup({
   };
 
   return (
-    <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4 sm:px-6 sm:py-5">
-      {/* ===== Informasi Pembelian ===== */}
-        <div className="space-y-3 rounded-lg border p-3">
+    // Tiga panel ala popup Production Fulfillment (fany 2026-11-10): kiri
+    // Informasi Pembelian + Workcode, tengah Item Material (+ Dokumen),
+    // kanan Discussion (25%, hanya saat dibuka). Urutan DOM tetap
+    // Informasi -> Workcode -> Item -> Dokumen, sama seperti sebelumnya —
+    // smoke test memeriksa urutan itu.
+    <div className="flex min-h-0 flex-1 gap-3 px-3 pb-3 pt-0 sm:gap-4 sm:px-4 sm:pb-4 sm:pt-0">
+      {/* ===== Panel kiri: Informasi Pembelian + Workcode ===== */}
+      <section className="scroll-rapi min-h-0 w-[17%] shrink-0 space-y-4 overflow-y-auto rounded-xl bg-background px-4 py-4 sm:px-6 sm:py-5">
+        {/* ===== Informasi Pembelian ===== */}
+        <div className="space-y-3">
           <p className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
             Informasi Pembelian
           </p>
@@ -690,7 +745,9 @@ export function IsiPopup({
               terbaca. Menyingkirkan field-nya di tahap read-only membuat PO
               terlihat tidak punya PIC padahal punya — dan di tahap Completed
               nilai itulah satu-satunya sisa informasinya. */}
-          <div className="grid gap-3 sm:grid-cols-3">
+          {/* Panel kiri sempit (17%) — field ditumpuk satu kolom, bukan
+              grid 3 kolom seperti sebelumnya. */}
+          <div className="space-y-3">
             <div className="space-y-1.5">
               <Label htmlFor="po-nopo">No. PO</Label>
               <Input
@@ -813,7 +870,7 @@ export function IsiPopup({
                 onChange={(e) => ubahInfo({ pic: e.target.value })}
               />
             </div>
-            <div className="space-y-1.5 sm:col-span-3">
+            <div className="space-y-1.5">
               <Label htmlFor="po-catatan">Catatan</Label>
               <Input
                 id="po-catatan"
@@ -826,13 +883,9 @@ export function IsiPopup({
         </div>
 
         {/* ===== Workcode: satu baris = satu workcode ===== */}
-        <div className="space-y-2 rounded-lg border p-3">
+        <div className="space-y-2">
           <p className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
             Workcode
-          </p>
-          <p className="text-[11px] text-muted-foreground">
-            Satu baris satu workcode. Koneksi ke produksi ditunda — workcode diisi
-            manual, dan boleh kosong.
           </p>
           <div className="overflow-hidden rounded-lg border">
             <table className="w-full text-sm">
@@ -901,13 +954,38 @@ export function IsiPopup({
           )}
         </div>
 
+      </section>
+
+      {/* ===== Panel tengah: Item Material + Dokumen + Aksi ===== */}
+      <section className="scroll-rapi flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto rounded-xl bg-background px-4 py-4 sm:px-6 sm:py-5">
+        <div className="space-y-4">
         {/* ===== Item Material ===== */}
         <div className="space-y-2">
           <div className="flex items-center justify-between gap-2">
             <p className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
               Item Material
             </p>
-            <BadgeDatang ringkas={ringkas} />
+            <div className="flex shrink-0 items-center gap-2">
+              <BadgeDatang ringkas={ringkas} />
+              {/*
+                Tombol Discussion di kanan judul (pola popup Production):
+                hanya saat panel tertutup; saat terbuka tombolnya hilang dan
+                panel ditutup lewat X pojok kanan atas.
+              */}
+              {!chatOpen && onToggleChat && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="shrink-0"
+                  aria-label="Buka diskusi kartu"
+                  onClick={onToggleChat}
+                >
+                  <MessageSquare className="size-4" />
+                  Discussion
+                </Button>
+              )}
+            </div>
           </div>
           <TabelItem
             kartu={form}
@@ -948,14 +1026,9 @@ export function IsiPopup({
             tampil tapi tidak bisa ditambah — dokumen sudah lengkap waktu PO
             ditutup. */}
         {bolehUnggah && (
-          <div className="space-y-3 rounded-lg border p-3">
+          <div className="space-y-3">
             <p className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
               Dokumen
-            </p>
-            <p className="text-[11px] text-muted-foreground">
-              Section ini dulunya "Pembayaran &amp; Dokumen". Bagian pembayarannya
-              dihapus — semua pembelian dalam negeri, dan rekap belanja belum
-              menjadi kebutuhan halaman ini.
             </p>
             <div className="flex flex-wrap gap-6">
               <SlotFoto
@@ -983,7 +1056,13 @@ export function IsiPopup({
           </div>
         )}
 
-        {/* ===== Aksi ===== */}
+        </div>
+
+        {/* ===== Aksi =====
+            `mt-auto`: menempel di dasar panel tengah kalau isinya pendek
+            (pola footer popup Production); `pt-4` menjaga jarak kalau
+            isinya panjang dan bar ini mengikuti aliran. */}
+        <div className="mt-auto pt-4">
         <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3">
           <p className="text-xs text-muted-foreground">
             {stage ? `Tahap: ${stage.label}` : ''}
@@ -1000,7 +1079,7 @@ export function IsiPopup({
                 variant="ghost"
                 size="sm"
                 onClick={() => {
-                  aksi.simpan(form);
+                  aksi.simpan(kartuSimpan);
                   setSunting(null);
                 }}
               >
@@ -1011,7 +1090,7 @@ export function IsiPopup({
               <Button
                 size="sm"
                 disabled={!bisaLanjut}
-                onClick={() => aksi.lanjutStage({ ...form, items })}
+                onClick={() => aksi.lanjutStage(kartuSimpan)}
               >
                 {stage?.id === 'diajukan' ? 'Setujui' : `Lanjut ke ${stageBerikutnya.label}`}
               </Button>
@@ -1020,13 +1099,365 @@ export function IsiPopup({
               <Button
                 size="sm"
                 disabled={!bisaSelesaikan}
-                onClick={() => aksi.selesaikan({ ...form, items })}
+                onClick={() => aksi.selesaikan(kartuSimpan)}
               >
                 Tandai Selesai
               </Button>
             )}
           </div>
         </div>
+        </div>
+      </section>
+
+      {/* ===== Panel kanan: Discussion ===== */}
+      {chatOpen && (
+        <section className="flex min-h-0 w-[25%] shrink-0 flex-col overflow-hidden rounded-xl bg-background px-4 py-4 duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] animate-in fade-in slide-in-from-right-2 sm:px-6 sm:py-5">
+          <SeksiDiskusiPo
+            daftar={kartu.diskusi ?? []}
+            pembuat={kartu.pic}
+            bolehLanjut={bolehLanjutDiskusi}
+            labelLanjut={labelLanjutDiskusi}
+            onLanjut={lanjutDiskusi}
+            onKirim={(isi) => aksi.kirimDiskusi(kartuSimpan, isi)}
+          />
+        </section>
+      )}
+    </div>
+  );
+}
+
+// ===== Panel Discussion =====
+//
+// Cerminan `SeksiDiskusi` di popup Production Fulfillment (PopupKartu.tsx),
+// dengan isi yang sama persis: cari pesan, bubble gaya WhatsApp (avatar +
+// nama hanya di bubble pertama rangkaian, jam di ujung bubble, pesan sendiri
+// hijau rata kanan), kartu breaker pindah stage, tombol cepat Lanjut, kolom
+// ketik. Yang beda hanya sumber datanya: komponen ini menerima daftar pesan
+// jadi (`daftar`), bukan kartu Production — jadi tidak ada ketergantungan ke
+// `KartuPdff`, dan helper tampilannya (warna, inisial, sorot) dipakai ulang
+// dari sana, bukan ditulis dua kali.
+//
+// Yang TIDAK ikut: tombol Approve/Reject cepat (PO tidak punya aksi tolak;
+// "Setujui" di sini = tombol Lanjut ke tahap berikut, sama seperti footer).
+function SeksiDiskusiPo({
+  daftar,
+  pembuat,
+  bolehLanjut,
+  labelLanjut,
+  onLanjut,
+  onKirim,
+}: {
+  daftar: PesanDiskusi[];
+  /** PIC kartu — pemegang lencana "Creator", sama seperti pembuat kartu di Production. */
+  pembuat?: string;
+  /** Gerbang tombol Lanjut cepat — sama dengan gerbang footer tahap ini. */
+  bolehLanjut?: boolean;
+  /** Label tombol Lanjut cepat; tidak ada = tidak ada tahap berikutnya. */
+  labelLanjut?: string;
+  onLanjut?: () => void;
+  /** Tidak ada = kolom ketik tidak tampil (mis. smoke test tanpa aksi kirim). */
+  onKirim?: (isi: string) => void;
+}) {
+  const [teks, setTeks] = useState('');
+  const [cariTerbuka, setCariTerbuka] = useState(false);
+  const [kataCari, setKataCari] = useState('');
+  const [indeksHasil, setIndeksHasil] = useState(0);
+  const refPesan = useRef(new Map<string, HTMLDivElement>());
+  const kirim = () => {
+    const isi = teks.trim();
+    if (!isi) return;
+    onKirim?.(isi);
+    setTeks('');
+  };
+
+  // Belum ada akun user sungguhan (AUTO_LOGIN: semua orang 'admin') — pesan
+  // baru memakai 'Kamu', sama seperti Production.
+  const namaSaya = 'Kamu';
+  const milikSaya = (pengirim?: string) => pengirim === namaSaya;
+
+  const baris = daftar.map((m, i) => {
+    if (m.tipe === 'breaker') {
+      return { kunci: m.id, pisah: null as string | null, lanjutan: false, pesan: m };
+    }
+    const sebelum = daftar
+      .slice(0, i)
+      .reverse()
+      .find((x) => x.tipe === 'pesan');
+    const pisah = sebelum?.tanggal !== m.tanggal ? m.tanggal : null;
+    const itemSebelum = daftar[i - 1];
+    const lanjutan =
+      itemSebelum?.tipe === 'pesan' &&
+      itemSebelum.pengirim === m.pengirim &&
+      itemSebelum.tanggal === m.tanggal;
+    return { kunci: m.id, pisah, lanjutan, pesan: m };
+  });
+
+  const kata = kataCari.trim().toLowerCase();
+  const hasilCari =
+    kata === '' ? [] : baris.filter(({ pesan }) => teksCari(pesan).toLowerCase().includes(kata));
+  const indeksAktif = hasilCari.length === 0 ? 0 : Math.min(indeksHasil, hasilCari.length - 1);
+  const hasilAktif = hasilCari[indeksAktif] ?? null;
+
+  const lompatHasil = (arah: 1 | -1) => {
+    if (hasilCari.length === 0) return;
+    const berikutnya = (indeksAktif + arah + hasilCari.length) % hasilCari.length;
+    setIndeksHasil(berikutnya);
+    const target = hasilCari[berikutnya];
+    if (target) {
+      refPesan.current.get(target.kunci)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  };
+
+  const cariPesan = (nilai: string) => {
+    setKataCari(nilai);
+    setIndeksHasil(0);
+    const k = nilai.trim().toLowerCase();
+    if (k === '') return;
+    const pertama = baris.find(({ pesan }) => teksCari(pesan).toLowerCase().includes(k));
+    if (pertama) {
+      refPesan.current.get(pertama.kunci)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  };
+
+  const tutupCari = () => {
+    setKataCari('');
+    setCariTerbuka(false);
+  };
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col space-y-3">
+      {/*
+        pr-10: X melayang di pojok kanan atas dialog menimpa baris ini —
+        ikon cari digeser ke kiri supaya tidak ketutup X.
+      */}
+      <div className="flex items-center justify-between gap-2 pr-10">
+        <h3 className="text-sm font-semibold">Discussion</h3>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className="h-7 w-7 shrink-0"
+          aria-label="Cari di diskusi"
+          aria-expanded={cariTerbuka}
+          onClick={() => {
+            if (cariTerbuka) tutupCari();
+            else setCariTerbuka(true);
+          }}
+        >
+          <Search className="size-4" />
+        </Button>
+      </div>
+
+      {cariTerbuka && (
+        <div className="flex items-center gap-1.5">
+          <Input
+            value={kataCari}
+            onChange={(e) => cariPesan(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                lompatHasil(e.shiftKey ? -1 : 1);
+              }
+              if (e.key === 'Escape') {
+                e.stopPropagation();
+                tutupCari();
+              }
+            }}
+            placeholder="Cari pesan..."
+            aria-label="Cari pesan di diskusi"
+            autoFocus
+            className="h-8"
+          />
+          <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground" aria-live="polite">
+            {kata === '' ? '' : `${hasilCari.length === 0 ? 0 : indeksAktif + 1}/${hasilCari.length}`}
+          </span>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="h-8 w-8 shrink-0"
+            disabled={hasilCari.length === 0}
+            onClick={() => lompatHasil(-1)}
+            aria-label="Hasil sebelumnya"
+          >
+            <ChevronUp className="size-4" />
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="h-8 w-8 shrink-0"
+            disabled={hasilCari.length === 0}
+            onClick={() => lompatHasil(1)}
+            aria-label="Hasil berikutnya"
+          >
+            <ChevronDown className="size-4" />
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="h-8 w-8 shrink-0"
+            onClick={tutupCari}
+            aria-label="Tutup pencarian"
+          >
+            <X className="size-4" />
+          </Button>
+        </div>
+      )}
+
+      {/*
+        Daftar pesan mengisi sisa tinggi panel + scroll SENDIRI: tombol cepat
+        + kolom ketik di bawahnya nempel di dasar panel — tidak lagi ngambang
+        saat chat pendek, tidak lagi makin turun saat chat bertambah.
+      */}
+      <div className="scroll-rapi min-h-0 flex-1 overflow-y-auto">
+        {daftar.length === 0 && (
+          <p className="px-1 py-6 text-center text-xs text-muted-foreground">
+            Belum ada pesan di diskusi ini.
+          </p>
+        )}
+        {baris.map(({ kunci, pisah, lanjutan, pesan }) => (
+          <div
+            key={kunci}
+            ref={(el) => {
+              if (el) refPesan.current.set(kunci, el);
+              else refPesan.current.delete(kunci);
+            }}
+            className={cn('space-y-3 first:mt-0', lanjutan ? 'mt-0.5' : 'mt-3')}
+          >
+            {pisah && (
+              <div className="flex justify-center">
+                <span className="rounded-full bg-muted px-2.5 py-0.5 text-[11px] font-medium text-muted-foreground">
+                  {pisah}
+                </span>
+              </div>
+            )}
+            {pesan.tipe === 'breaker' ? (
+              <div
+                className={`flex flex-col gap-1 ${
+                  milikSaya(pesan.pengirim) ? 'items-end' : 'items-start'
+                }`}
+              >
+                {pesan.pengirim && (
+                  <span
+                    className={`flex items-center gap-1.5 text-[11px] font-medium ${
+                      warnaPengirim(pesan.pengirim).teks
+                    } ${milikSaya(pesan.pengirim) ? 'flex-row-reverse' : ''}`}
+                  >
+                    <span
+                      className={`flex size-9 items-center justify-center rounded-full text-[11px] font-semibold text-white ${warnaPengirim(pesan.pengirim).bg}`}
+                    >
+                      {inisialNama(pesan.pengirim)}
+                    </span>
+                    {pesan.pengirim}
+                    {pesan.pengirim === pembuat && (
+                      <span className="rounded-full bg-primary/10 px-1.5 py-0.5 text-[10px] font-semibold text-primary">
+                        Creator
+                      </span>
+                    )}
+                  </span>
+                )}
+                <div className={`w-full rounded-xl px-3 py-2 ${warnaBreaker(pesan.teks)}`}>
+                  <div className="text-sm font-semibold">
+                    {sorotTeks(stageBreaker(pesan.teks), kata, false)}
+                  </div>
+                  <div className="text-sm">
+                    {sorotTeks(pesan.teks.split(' • ')[0], kata, hasilAktif?.kunci === kunci)}
+                  </div>
+                  {pesan.tanggal && pesan.waktu && (
+                    <div className="mt-0.5 text-[11px] text-muted-foreground">
+                      {sorotTeks(`${pesan.tanggal} · ${pesan.waktu}`, kata, false)}
+                    </div>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div
+                className={`flex flex-col gap-1 ${
+                  milikSaya(pesan.pengirim) ? 'items-end' : 'items-start'
+                }`}
+              >
+                {!lanjutan && pesan.pengirim && !milikSaya(pesan.pengirim) && (
+                  <span className={`ml-11 text-[11px] font-medium ${warnaPengirim(pesan.pengirim).teks}`}>
+                    {pesan.pengirim}
+                    {pesan.pengirim === pembuat && (
+                      <span className="ml-1.5 rounded-full bg-primary/10 px-1.5 py-0.5 text-[10px] font-semibold text-primary">
+                        Creator
+                      </span>
+                    )}
+                  </span>
+                )}
+                <div className="flex items-center gap-2">
+                  {pesan.pengirim && !milikSaya(pesan.pengirim) &&
+                    (lanjutan ? (
+                      <span className="size-9 shrink-0" aria-hidden="true" />
+                    ) : (
+                      <span
+                        className={`flex size-9 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold text-white ${warnaPengirim(pesan.pengirim).bg}`}
+                      >
+                        {inisialNama(pesan.pengirim)}
+                      </span>
+                    ))}
+                  <span
+                    className={`max-w-[85%] rounded-2xl px-3 py-2 text-sm leading-snug ${
+                      milikSaya(pesan.pengirim)
+                        ? 'rounded-br-sm bg-[#dcf8c6] dark:bg-[#005c4b]'
+                        : 'rounded-bl-sm bg-muted'
+                    }`}
+                  >
+                    {sorotTeks(pesan.teks, kata, hasilAktif?.kunci === kunci)}
+                    <span className="float-right mt-2 ml-2 text-[10px] leading-none text-muted-foreground/60">
+                      {pesan.waktu}
+                    </span>
+                  </span>
+                  {pesan.pengirim && milikSaya(pesan.pengirim) &&
+                    (lanjutan ? (
+                      <span className="size-9 shrink-0" aria-hidden="true" />
+                    ) : (
+                      <span
+                        className={`flex size-9 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold text-white ${warnaPengirim(pesan.pengirim).bg}`}
+                      >
+                        {inisialNama(pesan.pengirim)}
+                      </span>
+                    ))}
+                </div>
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+
+      {labelLanjut && onLanjut && (
+        <div className="flex justify-end gap-2">
+          <Button type="button" size="sm" disabled={!bolehLanjut} onClick={onLanjut}>
+            {labelLanjut}
+          </Button>
+        </div>
+      )}
+
+      {onKirim && (
+        <div className="flex gap-2">
+          <Input
+            value={teks}
+            onChange={(e) => setTeks(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') kirim();
+            }}
+            placeholder="Tulis pesan…"
+            aria-label="Tulis pesan diskusi"
+          />
+          <Button
+            type="button"
+            size="icon"
+            onClick={kirim}
+            disabled={teks.trim() === ''}
+            aria-label="Kirim pesan"
+          >
+            <ArrowUp className="h-4 w-4" />
+          </Button>
+        </div>
+      )}
     </div>
   );
 }
@@ -1064,6 +1495,9 @@ export default function PopupPo({
   aksi: AksiPo;
   onTutup: () => void;
 }) {
+  // Panel Discussion dibuka/tutup per popup — polanya sama dengan popup
+  // Production (chatOpen di pembungkusnya, bukan di IsiPopup).
+  const [chatOpen, setChatOpen] = useState(false);
   return (
     <Dialog
       open={kartu !== null}
@@ -1072,19 +1506,47 @@ export default function PopupPo({
         onTutup();
       }}
     >
-      <DialogContent className="flex h-[calc(100dvh-1rem)] max-h-[calc(100dvh-1rem)] w-[calc(100vw-1rem)] max-w-none flex-col gap-0 overflow-hidden p-0 sm:h-[calc(100dvh-2rem)] sm:max-h-[calc(100dvh-2rem)] sm:w-[calc(100vw-2rem)] sm:max-w-none">
+      <DialogContent
+        showCloseButton={false}
+        className="flex h-[calc(100dvh-1rem)] max-h-[calc(100dvh-1rem)] w-[calc(100vw-1rem)] max-w-none flex-col gap-0 overflow-hidden bg-transparent p-0 ring-0 sm:h-[calc(100dvh-2rem)] sm:max-h-[calc(100dvh-2rem)] sm:w-[calc(100vw-2rem)] sm:max-w-none"
+      >
         {kartu && (
           <>
-            <DialogHeader className="shrink-0 border-b px-4 py-3 sm:px-6 sm:py-4">
-              <DialogTitle className="text-base">{judulPopup(kartu)}</DialogTitle>
-            </DialogHeader>
+            {/*
+              Header DIHAPUS (pola popup Production): judul + deskripsi tetap
+              ada tapi sr-only (syarat a11y Radix); panel-panel naik ke atas
+              dialog tanpa baris header.
+            */}
+            <DialogTitle className="sr-only">{judulPopup(kartu)}</DialogTitle>
+            <DialogDescription className="sr-only">
+              {kartu.noPo} • {kartu.vendor} • Tahap {stage?.label ?? ''}
+            </DialogDescription>
             <IsiPopup
               kartu={kartu}
               stage={stage}
               stageBerikutnya={stageBerikutnya}
               onstageDatang={onstageDatang}
               aksi={aksi}
+              chatOpen={chatOpen}
+              onToggleChat={() => setChatOpen((v) => !v)}
             />
+            {/*
+              X pojok kanan atas GANDA (pola popup Production): kalau panel
+              Discussion lagi dibuka, X menutup panel dulu (tombol
+              Discussion-nya ketutup panel, jadi panel butuh X sendiri);
+              kalau panel sudah ketutup, X menutup popup.
+            */}
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              className="absolute top-4 right-4 z-20"
+              aria-label={chatOpen ? 'Tutup diskusi' : 'Tutup popup'}
+              onClick={() => (chatOpen ? setChatOpen(false) : onTutup())}
+            >
+              <X className="size-4" />
+              <span className="sr-only">{chatOpen ? 'Tutup diskusi' : 'Tutup popup'}</span>
+            </Button>
           </>
         )}
       </DialogContent>
