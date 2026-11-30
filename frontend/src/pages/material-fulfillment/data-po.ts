@@ -26,6 +26,8 @@
 // itulah yang membuat harga batch itu masuk riwayat — kebetulan cocok dengan
 // keputusan owner: kartu tutup saat semua material sudah datang.
 
+import type { PesanDiskusi } from '../production-fulfillment/data-kanban';
+
 export interface BarisItem {
   /** Kunci stabil baris. Baris boleh dihapus, jadi indeks tidak bisa dipakai. */
   key: number;
@@ -61,6 +63,14 @@ export interface KartuPo {
   items: BarisItem[];
   fotoNota: string | null;
   buktiBayar: string | null;
+  /**
+   * Diskusi kartu — tipe yang sama dengan Production Fulfillment, supaya
+   * panel Discussion di kedua popup menampilkan gaya yang sama (bubble
+   * WhatsApp, breaker pindah stage). Pesan baru + breaker ditulis state
+   * halaman (`MaterialFulfillment.tsx`), bukan di sini; contoh di bawah
+   * hanya supaya panelnya tidak kosong saat pertama dibuka.
+   */
+  diskusi?: PesanDiskusi[];
 }
 
 export interface StagePapan {
@@ -99,7 +109,7 @@ export const PAPAN_PO: StagePapan[] = [
 
 export const PIC = [
   'Jan Chun Siong',
-  'Jan Chun Siang',
+  'Jan Chun Siong',
   'Lina Wijaya',
   'Samuel Hartono',
 ];
@@ -386,6 +396,24 @@ export const KARTU_PO: KartuPo[] = [
     ],
     fotoNota: null,
     buktiBayar: null,
+    diskusi: [
+      {
+        id: 'd-po01-1',
+        tipe: 'pesan',
+        pengirim: 'Jan Chun Siong',
+        teks: 'Kain rayon Black ready 120 meter, Ivory masih nunggu kiriman supplier.',
+        waktu: '10:15',
+        tanggal: '26 Sep 2026',
+      },
+      {
+        id: 'd-po01-2',
+        tipe: 'pesan',
+        pengirim: 'Kamu',
+        teks: 'Oke, Ivory-nya kabarin kalau udah sampai ya.',
+        waktu: '10:20',
+        tanggal: '26 Sep 2026',
+      },
+    ],
   },
   {
     id: 'po-02',
@@ -434,7 +462,7 @@ export const KARTU_PO: KartuPo[] = [
     jenis: 'Roll',
     workcodes: ['PDFF_CSC-PNT-08_B-01_GRMT'],
     tglPo: '22 Sep 2026',
-    pic: 'Jan Chun Siang',
+    pic: 'Jan Chun Siong',
     inisial: 'JS',
     catatan: 'Kain drill untuk Noir Pants, dua warna.',
     items: [
@@ -443,6 +471,24 @@ export const KARTU_PO: KartuPo[] = [
     ],
     fotoNota: null,
     buktiBayar: null,
+    diskusi: [
+      {
+        id: 'd-po04-1',
+        tipe: 'pesan',
+        pengirim: 'Lina Wijaya',
+        teks: 'Vendor minta DP 50% dulu sebelum potong.',
+        waktu: '14:05',
+        tanggal: '22 Sep 2026',
+      },
+      {
+        id: 'd-po04-2',
+        tipe: 'pesan',
+        pengirim: 'Jan Chun Siong',
+        teks: 'Udah ditransfer tadi pagi, bukti bayarnya aku upload di Dokumen.',
+        waktu: '09:12',
+        tanggal: '23 Sep 2026',
+      },
+    ],
   },
   {
     id: 'po-05',
@@ -469,7 +515,7 @@ export const KARTU_PO: KartuPo[] = [
     jenis: 'Roll',
     workcodes: ['PDFF_CSC-TOP-21_B-01_PRDN'],
     tglPo: '18 Sep 2026',
-    pic: 'Jan Chun Siang',
+    pic: 'Jan Chun Siong',
     inisial: 'JS',
     catatan: 'Kain crepe, warna Black.',
     items: [item(3, { varian: 'Black', qty: 120, harga: 92000 })],
