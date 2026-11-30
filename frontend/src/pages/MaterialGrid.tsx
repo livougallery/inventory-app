@@ -197,7 +197,20 @@ export default function MaterialGrid() {
             <DataGridScrollArea>
               <DataGridTable />
             </DataGridScrollArea>
-            <DataGridPagination sizes={[5, 10, 20]} />
+            {/*
+              Jarak footer dari garis container (fany 2026-11-03): yang
+              nempel itu BUKAN jarak atas-bawah — tulisan "Rows per page" di
+              kiri dan "1 - 3 of 3" di kanan nempel ke garis border kiri dan
+              kanan container, karena root pagination tidak punya padding
+              horizontal sama sekali. `px-3` lewat prop className (bukan edit
+              file reui) memberi jarak 12px kiri-kanan — sama dengan padding
+              sel tabel (`px-3`), jadi tulisan footer sejajar dengan isi
+              kolom. Jarak atas-bawah (fany 2026-11-04, "gedein dikit lagi
+              jarak atas bawah tulisan Rows per page"): `sm:py-1` (4px) lewat
+              prop className — di atas bawaan komponen (`sm:py-0` di desktop)
+              tapi jauh di bawah `sm:py-2.5`/`sm:py-5` yang dulu kegedean.
+            */}
+            <DataGridPagination sizes={[5, 10, 20]} className="px-3 sm:py-1" />
           </DataGrid>
         </DataGridContainer>
       </div>
