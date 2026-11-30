@@ -1,4 +1,4 @@
-import { Fragment, useState, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { cn } from '@/lib/utils';
 import {
@@ -8,8 +8,7 @@ import {
   Hammer,
   FileText,
   Users,
-  PanelLeftClose,
-  PanelLeftOpen,
+  ChevronLeft,
   ChevronRight,
   Shirt,
   Truck,
@@ -23,14 +22,6 @@ import {
 } from 'lucide-react';
 import { Separator } from '@/components/ui/separator';
 import { Button } from '@/components/ui/button';
-import {
-  Breadcrumb,
-  BreadcrumbItem,
-  BreadcrumbLink,
-  BreadcrumbList,
-  BreadcrumbPage,
-  BreadcrumbSeparator,
-} from '@/components/ui/breadcrumb';
 
 interface NavItem {
   path: string;
@@ -315,27 +306,18 @@ const navSections: NavSection[] = MODE_VIDEO
   },
   ];
 
-// Breadcrumb statis per path — cukup untuk halaman level satu.
-function breadcrumbFor(pathname: string): { label: string; to?: string }[] {
-  if (pathname === '/') return [{ label: 'Dashboard' }];
-  for (const section of navSections) {
-    for (const item of section.items) {
-      if (item.path === pathname) {
-        const crumbs: { label: string; to?: string }[] = [];
-        // Section tanpa route sendiri — teks biasa, bukan link (tidak menipu user).
-        if (item.section) crumbs.push({ label: item.section });
-        crumbs.push({ label: item.breadcrumb ?? item.label });
-        return crumbs;
-      }
-    }
-  }
-  return [{ label: 'Halaman', to: '/' }];
-}
-
 export function Shell({ children }: { children: ReactNode }) {
   const location = useLocation();
   const [collapsed, setCollapsed] = useState(false);
-  const crumbs = breadcrumbFor(location.pathname);
+  // Papan kanban Production Fulfillment BUTUH tinggi pasti (permintaan
+  // pemilik 2026-10-27: tiap stage scroll sendiri). Rantai `min-h-0` dari
+  // halaman ke daftar kartu hanya bekerja bila ada leluhur bertinggi pasti:
+  // tanpa itu papan tumbuh setinggi isinya dan yang scroll adalah halaman.
+  // Karena itu HANYA di rute ini `main` dikunci setinggi viewport desktop
+  // (`md:h-dvh` + `flex-none`, supaya `flex-1` tidak mengabaikan tingginya)
+  // dan halaman lain tetap page-scroll seperti semula. Mobile sengaja tidak
+  // dikunci: header sticky + padding atasnya membuat tinggi viewport tidak
+  // langsung pakai, dan di sana page-scroll tetap berlaku.
 
   return (
     <div className="min-h-screen bg-background flex flex-col md:flex-row">
@@ -346,11 +328,22 @@ export function Shell({ children }: { children: ReactNode }) {
           collapsed ? 'w-14' : 'w-64'
         )}
       >
-        <div className={cn('flex h-14 items-center border-b shrink-0', collapsed ? 'justify-center px-2' : 'px-4')}>
-          <Link to="/" className="flex items-center gap-2 font-semibold">
-            <ShoppingCart className="h-6 w-6 shrink-0 text-primary" />
-            {!collapsed && <span className="truncate">Inventory System</span>}
-          </Link>
+        <div className={cn('flex h-14 items-center border-b shrink-0', collapsed ? 'justify-center px-2' : 'justify-between gap-2 px-4')}>
+          {collapsed ? (
+            <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => setCollapsed(false)} title="Buka sidebar">
+              <ChevronRight className="h-4 w-4" />
+            </Button>
+          ) : (
+            <>
+              <Link to="/" className="flex min-w-0 items-center gap-2 font-semibold">
+                <ShoppingCart className="h-6 w-6 shrink-0 text-primary" />
+                <span className="truncate">Inventory System</span>
+              </Link>
+              <Button variant="ghost" size="icon" className="h-8 w-8 shrink-0" onClick={() => setCollapsed(true)} title="Tutup sidebar">
+                <ChevronLeft className="h-4 w-4" />
+              </Button>
+            </>
+          )}
         </div>
 
         <nav className="flex-1 overflow-auto py-4">
@@ -399,40 +392,26 @@ export function Shell({ children }: { children: ReactNode }) {
         </div>
       </header>
 
-      {/* Main area: top bar + content */}
+      {/* Main area: langsung isi halaman, tanpa bar atas. Tombol lipat
+          sidebar pindah ke header sidebar sendiri (di atas), supaya
+          sidebar yang terlipat tetap bisa dibuka lagi. */}
       <div
         className={cn(
           'flex-1 min-w-0 flex flex-col transition-[padding] duration-200',
           collapsed ? 'md:pl-14' : 'md:pl-64'
         )}
       >
-        {/* Top bar: collapse + breadcrumb */}
-        <div className="hidden md:flex h-12 items-center gap-2 border-b bg-card px-4 sticky top-0 z-40">
-          <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => setCollapsed((c) => !c)} title={collapsed ? 'Buka sidebar' : 'Tutup sidebar'}>
-            {collapsed ? <PanelLeftOpen className="h-4 w-4" /> : <PanelLeftClose className="h-4 w-4" />}
-          </Button>
-          <Separator orientation="vertical" className="h-4" />
-          <Breadcrumb>
-            <BreadcrumbList>
-              {crumbs.map((c, i) => (
-                // Fragment: ol hanya boleh berisi li — BreadcrumbItem/Separator keduanya <li>.
-                <Fragment key={`${c.label}-${i}`}>
-                  {i > 0 && <BreadcrumbSeparator><ChevronRight className="h-3.5 w-3.5" /></BreadcrumbSeparator>}
-                  <BreadcrumbItem>
-                    {c.to && i < crumbs.length - 1 ? (
-                      <BreadcrumbLink render={<Link to={c.to} />}>{c.label}</BreadcrumbLink>
-                    ) : (
-                      <BreadcrumbPage>{c.label}</BreadcrumbPage>
-                    )}
-                  </BreadcrumbItem>
-                </Fragment>
-              ))}
-            </BreadcrumbList>
-          </Breadcrumb>
-        </div>
-
         {/* Page Content */}
-        <main className="flex-1 min-w-0 p-4 md:p-6 pt-14 md:pt-4">{children}</main>
+        <main
+          className={cn(
+            'flex min-w-0 flex-col p-4 pt-14 md:p-6 md:pt-4',
+            location.pathname === '/modul/production-fulfillment'
+              ? 'min-h-0 md:h-dvh md:flex-none'
+              : 'flex-1'
+          )}
+        >
+          {children}
+        </main>
       </div>
     </div>
   );
