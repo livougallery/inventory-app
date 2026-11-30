@@ -57,9 +57,8 @@ import { barisShipmentUntuk, hppProduksi, hppWhiteLabel } from './hpp';
  *
  * Bentuk minimum untuk menghitung `Sisa` — rumusnya dari CONTEXT.md:
  * `Sisa = Plan − (Sudah Datang + Masuk Stok)`. Ketiga angkanya dipisah, bukan
- * satu "sudah datang" gabungan: `Masuk Stok` sudah dikurangi reject, jadi
- * menggabungkannya dengan `Sudah Datang` akan menghitung reject sebagai barang
- * yang tidak pernah datang — dan selisihnya muncul sebagai temuan palsu.
+ * satu "sudah datang" gabungan, supaya detail temuannya bisa menyebut
+ * masing-masing angka apa adanya.
  */
 export interface BarisTerima {
   /** Nama varian, mis. "Black S". */
@@ -68,7 +67,7 @@ export interface BarisTerima {
   plan: number;
   /** Pcs yang sudah datang pada kedatangan-kedatangan sebelumnya. */
   sudahDatang: number;
-  /** Pcs yang masuk stok dari kedatangan terakhir — setelah reject. */
+  /** Pcs yang masuk stok dari kedatangan terakhir. */
   masukStok: number;
 }
 
