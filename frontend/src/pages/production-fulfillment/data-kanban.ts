@@ -5,7 +5,7 @@
 //
 // Satu aturan yang dipegang di berkas ini: **tidak ada angka yang diketik dua
 // kali.** `planQty` dan jumlah baris varian dihitung dari tabel warna/ukuran,
-// dan `Total Need` di BOM dihitung dari qty x kebutuhan per pcs. Alasannya
+// dan `Total Require` di BOM dihitung dari qty x kebutuhan per pcs. Alasannya
 // bukan kerapian: di presentasi owner sering menjumlahkan sendiri di kepala,
 // dan satu angka yang tidak cocok akan menghabiskan sisa presentasi.
 //
@@ -16,6 +16,15 @@
 export interface BarisUkuran {
   ukuran: string;
   qty: number;
+  /**
+   * Stok yang bisa dijual untuk variasi ini (dari Register).
+   *
+   * Opsional: data lama tidak punya angka ini, dan "belum dicatat" harus
+   * tampil sebagai "—", bukan 0 — stok nol dan stok belum dicatat adalah dua
+   * keadaan berbeda, dan menyamakannya membuat kolom Sellable Stock di popup
+   * berbohong untuk semua kartu lama.
+   */
+  stokBisaJual?: number;
   /**
    * Kode varian milik pengguna untuk pasangan warna+ukuran ini.
    *
@@ -112,6 +121,25 @@ export interface KartuPdff {
   inisial: string;
   detail: DetailKartu;
   /**
+   * Kartu Propose yang masih draft: isinya masih boleh diedit (vendor, plan
+   * qty, dsb.) dan tombol Approve-nya mati sampai kartu disimpan.
+   *
+   * Opsional dan TANPA nilai bawaan: kartu lama yang tidak punya field ini
+   * dianggap tersimpan (perilaku lama) — `kartu.draft === true` saja yang
+   * berarti draft. Sengaja tidak masuk glosarium: status ini diputuskan di
+   * layar, bukan istilah domain baru.
+   */
+  draft?: boolean;
+  /**
+   * Diskusi kartu ini — menempel di kartu, jadi chat satu kartu tidak pernah
+   * tercampur dengan kartu lain. Isinya pesan biasa dan breaker pindah stage
+   * (breaker membawa pengirim = yang memindahkan stage).
+   *
+   * Opsional: kartu tanpa field ini menampilkan empty state "Belum ada
+   * diskusi", bukan error.
+   */
+  diskusi?: PesanDiskusi[];
+  /**
    * Isi tiga tahap akhir — Invoice Logistic, Invoice Product, Upload.
    *
    * Ada di kartu, bukan di store terpisah seperti `cuttingPcs`, karena isinya
@@ -149,6 +177,15 @@ export interface DataTahapAkhir {
   kodeShipmentLivou?: string;
   /** Tanggal invoice logistik — tahap Invoice Logistic, papan White Label. */
   dateInvoiceLogistic?: string;
+  /**
+   * Total yang dibayar untuk logistik — tahap Invoice Logistic, papan White
+   * Label (fany 2026-11-10).
+   *
+   * `0` dan `undefined` dibedakan seperti `totalPaymentProduct`: `0` berarti
+   * sudah diisi dan totalnya memang nol, `undefined` berarti belum diisi.
+   * Wajib buat Lanjut, sama seperti total payment di Invoice Product.
+   */
+  totalPaymentLogistic?: number;
   /** Tanggal invoice produk — tahap Invoice Product, kedua papan. */
   dateInvoiceProduct?: string;
   /**
@@ -178,6 +215,24 @@ export interface DataTahapAkhir {
    */
   flowTransaction?: string;
   /**
+   * Total yang dibayar untuk produk — tahap Invoice Product, kedua papan.
+   *
+   * `0` dan `undefined` dibedakan seperti `jumlahUploadPos`: `0` berarti
+   * sudah diisi dan totalnya memang nol, `undefined` berarti belum diisi.
+   */
+  totalPaymentProduct?: number;
+  /** Tanggal pembayaran produk — tahap Invoice Product, kedua papan. */
+  datePaymentProduct?: string;
+  /**
+   * Ada masalah dengan invoice ini — tahap Invoice Product, kedua papan
+   * (fany 2026-11-10).
+   *
+   * Kalau tidak dicentang, Solution + Log Solution tidak ditampilkan:
+   * Solution itu keputusan atas selisih jumlah pcs, jadi di Invoice Product
+   * dia cuma muncul kalau memang ada masalah yang perlu diputuskan.
+   */
+  adaMasalahInvoiceProduct?: boolean;
+  /**
    * Berapa pcs yang sudah masuk POS. Angka, bukan hitungan berkas.
    *
    * `0` dan `undefined` sengaja dibedakan: `0` berarti "belum ada yang masuk
@@ -185,6 +240,13 @@ export interface DataTahapAkhir {
    * belum diisi sama sekali.
    */
   jumlahUploadPos?: number;
+  /**
+   * ID voucher dari import POS — tahap Upload, kedua papan (fany 2026-11-10).
+   *
+   * Referensi saja, BUKAN syarat lanjut: gerbang Upload tetap jumlah pcs +
+   * dua bukti. Kosong berarti belum dicatat, bukan belum diunggah.
+   */
+  voucherIdImportPos?: string;
 }
 
 export interface BarisBahan {
@@ -192,23 +254,23 @@ export interface BarisBahan {
   varian: string;
   berlaku: string;
   /**
-   * Kunci stabil satu baris bahan, dipakai untuk menyimpan penanda "sudah siap"
-   * di tahap Prepare.
+   * Kunci stabil satu baris bahan — identitas barisnya di tabel dan dot progres.
    *
    * Sengaja dibentuk dari isi barisnya, bukan dari nomor baris: kalau urutan
-   * BOM berubah, nomor bergeser dan penanda yang sudah dicentang akan menempel
-   * ke baris yang salah — diam-diam, tanpa error.
+   * BOM berubah, nomor bergeser dan identitas baris menempel ke baris yang
+   * salah — diam-diam, tanpa error.
    *
    * Isi baris saja TIDAK cukup: dua baris kain bernama sama (kain utama dan
    * furing, misalnya) menghasilkan teks yang identik, jadi keduanya berbagi
-   * satu kunci. Akibatnya satu centang menandai keduanya sekaligus, dan gate
-   * Prepare terbuka sebelum bahannya benar-benar diperiksa. Karena itu nomor
-   * kemunculannya ikut disertakan — lihat `nomorKemunculan` di `bahanKartu()`.
+   * satu kunci. Karena itu nomor kemunculannya ikut disertakan — lihat
+   * `nomorKemunculan` di `bahanKartu()`.
    */
   kunci: string;
   perPcs: string;
   total: string;
   fifo: string;
+  /** Satuan baris ini (pcs/m) — dipakai teks "Beli ..." di kolom Perlu Beli. */
+  satuan: string;
   status: 'ready' | 'kurang';
   catatan?: string;
   /** Besarnya kekurangan, dipakai untuk memilih badge kartu. */
@@ -260,7 +322,7 @@ export const PAPAN_WHITELABEL: StagePapan[] = [
 // ===== Perhitungan =====
 
 /** Bulatkan ke 2 desimal lalu tulis apa adanya — titik desimal, seperti mockup. */
-function angka(n: number): string {
+export function angka(n: number): string {
   return (Math.round(n * 100) / 100).toString();
 }
 
@@ -340,6 +402,7 @@ export function bahanKartu(kartu: KartuPdff): BarisBahan[] {
       perPcs: `${presisi(perPcs)} ${satuan}`,
       total: `${angka(total)} ${satuan}`,
       fifo: tersedia === undefined ? 'Belum dicatat' : `${angka(tersedia)} ${satuan}`,
+      satuan,
       status: kurang ? 'kurang' : 'ready',
       ...(kurang
         ? {
@@ -399,19 +462,12 @@ export function kekurangan(kartu: KartuPdff): string | null {
 
 // ===== Kesiapan bahan (tahap Prepare) =====
 //
-// Di tahap Prepare, tiap baris bahan dicentang kalau barangnya sudah benar-benar
-// dibeli. Kartu baru boleh lanjut ke kolom berikutnya setelah SEMUA baris bahan
-// siap — karena itu pindahnya bukan drag, tapi tombol yang muncul hanya saat
-// syaratnya terpenuhi.
-//
-// Isi centangnya disimpan di luar `KartuPdff` (lihat `KARTU_BARU` di bawah),
-// bukan sebagai field di dalam kartu. Dua alasan: `bahanKartu()` tetap murni
-// turunan dari data kartu seperti sebelumnya, dan saat koneksi database
-// dikerjakan, yang perlu dikirim cuma daftar kunci yang siap — bukan seluruh
-// kartu.
-
-/** Daftar kunci baris bahan yang sudah ditandai siap, per id kartu. */
-export type SiapBahan = Record<string, string[]>;
+// Di tahap Prepare, kesiapan tiap baris bahan DIHITUNG dari stok: Ready kalau
+// stok tersedia (FIFO) mencukupi Total Require, Run Out kalau masih kurang.
+// Tidak ada penanda manual — pill Perlu Beli dan dot progresnya cuma
+// menampilkan hasil rumus ini, dan tombol Lanjut aktif hanya kalau semua
+// baris Ready. Baris yang stoknya belum dicatat dianggap Ready (sama seperti
+// badge stok lama): "belum ada catatannya" bukan "stoknya habis".
 
 /**
  * Perpindahan kartu antar stage, per id kartu.
@@ -525,38 +581,59 @@ export function kunciBahan(kartu: KartuPdff): string[] {
   return bahanKartu(kartu).map((b) => b.kunci);
 }
 
-/** Ringkasan centang satu kartu, dipakai kartu papan maupun popup. */
+/**
+ * Ringkasan kesiapan bahan satu kartu, dipakai kartu papan maupun popup.
+ *
+ * `siap` di sini BUKAN jumlah baris yang stoknya cukup — itu tetap terlihat
+ * per baris di pill Perlu Beli (Ready/Run Out). `siap` adalah jumlah baris
+ * yang sudah DIKUNCI (dicentang) di Prepare, dan `lengkap` berarti semua
+ * baris sudah dikunci. Keputusan pemilik 2026-11-10: checklist kunci JADI
+ * SYARAT Lanjut ke Cutting — gerbang + badge mengikuti kunci, bukan angka
+ * stok. Alasannya: angka Ready cuma bilang stoknya cukup, sedangkan centang
+ * adalah orangnya yang bilang "bahan ini sudah aku amankan buat kartu ini".
+ * Baris yang stoknya kurang (Run Out) tidak bisa dikunci — tidak ada yang
+ * bisa diamankan — jadi gerbangnya tetap tertutup sampai stoknya ada.
+ */
 export interface RingkasanBahan {
+  /** Baris yang sudah dikunci (dicentang) di Prepare. */
   siap: number;
   total: number;
-  /** Benar kalau semua baris bahan sudah ditandai siap. */
+  /** Benar kalau semua baris bahan sudah dikunci. */
   lengkap: boolean;
   /** Baris yang stoknya masih kurang — informasi, bukan penghalang. */
   kurang: number;
 }
 
-export function ringkasBahan(kartu: KartuPdff, siap: SiapBahan): RingkasanBahan {
+export function ringkasBahan(kartu: KartuPdff, terkunci?: Record<string, boolean>): RingkasanBahan {
   const semua = bahanKartu(kartu);
-  const kunci = new Set(siap[kartu.id] ?? []);
-  const ditandai = semua.filter((b) => kunci.has(b.kunci)).length;
+  const siap = semua.filter((b) => terkunci?.[b.kunci] === true).length;
   return {
-    siap: ditandai,
+    siap,
     total: semua.length,
-    lengkap: semua.length > 0 && ditandai === semua.length,
+    lengkap: semua.length > 0 && siap === semua.length,
     kurang: semua.filter((b) => b.status === 'kurang').length,
   };
 }
 
 // ===== Cutting =====
 //
-// Data cutting disimpan di luar kartu, sama seperti `SiapBahan`: kartu contoh
-// di sini adalah data pratinjau, dan angka yang diketik orang di popup tidak
+// Data cutting disimpan di luar kartu: kartu contoh di sini adalah data
+// pratinjau, dan angka yang diketik orang di popup tidak
 // boleh ikut tersimpan di dalamnya — kalau iya, setiap kartu perlu salinannya
 // sendiri dan angka hasil ketik orang hilang begitu halamannya dimuat ulang.
 
 /**
  * Pcs hasil cutting per varian, per kartu. Kuncinya dari `barisVarian()`. */
 export type CuttingPcs = Record<string, Record<string, number>>;
+
+/**
+ * Baris bahan yang sudah DIKUNCI di Prepare, per kartu. Kuncinya dari
+ * `kunciBahan()` (kunci baris `bahanKartu()`), nilainya selalu `true` —
+ * kunci yang dilepas DIHAPUS, bukan diisi `false` (pola yang sama dengan
+ * `cuttingPcs`: nilai yang masih ada tapi kosong akan lolos pemeriksaan
+ * "sudah terisi" di ringkasan).
+ */
+export type BahanTerkunci = Record<string, Record<string, boolean>>;
 
 /**
  * Berkas bukti cutting, dua tingkat: id kartu -> id jenis bukti -> daftar berkas.
@@ -666,13 +743,11 @@ export const JENIS_BUKTI_CUTTING = [
   {
     id: 'laporan-potong',
     judul: 'Laporan Potong Kain',
-    keterangan: 'PDF atau foto laporan potong kain.',
     terima: '.pdf,.jpg,.jpeg,.png,.webp',
   },
   {
     id: 'register-cutting',
     judul: 'Foto SS Register Cutting PDFF',
-    keterangan: 'Tangkapan layar register cutting PDFF.',
     terima: '.jpg,.jpeg,.png,.webp',
   },
 ] as const;
@@ -701,13 +776,11 @@ export const JENIS_BUKTI_INVOICE_LOGISTIC = [
   {
     id: 'invoiceLogistic',
     judul: 'Bukti Invoice Logistic',
-    keterangan: 'Nota/invoice dari pihak logistik untuk shipment ini.',
     terima: '.pdf,.jpg,.jpeg,.png,.webp',
   },
   {
     id: 'proofPaymentLogistic',
     judul: 'Bukti Pembayaran Logistic',
-    keterangan: 'Bukti transfer/pembayaran ongkos kirim shipment ini.',
     terima: '.pdf,.jpg,.jpeg,.png,.webp',
   },
 ] as const;
@@ -723,7 +796,6 @@ export const JENIS_BUKTI_INVOICE_PRODUCT = [
   {
     id: 'invoiceProduct',
     judul: 'Bukti Invoice Product',
-    keterangan: 'Invoice produk untuk shipment ini.',
     terima: '.pdf,.jpg,.jpeg,.png,.webp',
   },
 ] as const;
@@ -742,14 +814,12 @@ export const JENIS_BUKTI_FLOW = [
     value: 'livou_transfer',
     id: 'proofPaymentProduct',
     judul: 'Bukti Pembayaran Product',
-    keterangan: 'Bukti pembayaran karena barang pindah ke Livou.',
     terima: '.pdf,.jpg,.jpeg,.png,.webp',
   },
   {
     value: 'reimbursement',
     id: 'proofReimburse',
     judul: 'Bukti Reimburse',
-    keterangan: 'Bukti penggantian karena barang dikembalikan ke vendor.',
     terima: '.pdf,.jpg,.jpeg,.png,.webp',
   },
 ] as const;
@@ -765,13 +835,11 @@ export const JENIS_BUKTI_UPLOAD = [
   {
     id: 'proofUploadEcommerce',
     judul: 'Proof Upload Ecommerce',
-    keterangan: 'Screenshot produk sudah tayang di marketplace.',
     terima: '.jpg,.jpeg,.png,.webp',
   },
   {
     id: 'uploadPos',
     judul: 'Upload POS',
-    keterangan: 'Screenshot produk sudah masuk POS.',
     terima: '.jpg,.jpeg,.png,.webp',
   },
 ] as const;
@@ -787,21 +855,33 @@ export const JENIS_BUKTI_UPLOAD = [
  * `temuanKartu()`. Satu lingkaran yang sudah pernah membuat urutan modul tidak
  * bisa ditentukan.
  *
- * Bukti ini TIDAK menahan kartu keluar dari HPP & Price (lihat `SeksiHppPrice`),
- * tapi kekurangannya menjadi temuan di Finance Validate — stage penutup yang
- * memeriksa hasil semua stage sebelumnya.
+ * Bukti ini TIDAK menahan kartu keluar dari HPP & Price (lihat `SeksiHppPrice`).
  */
 export const JENIS_BUKTI_HPP = [
   {
     id: 'kalkulasi-hpp',
     judul: 'Bukti Kalkulasi HPP',
-    keterangan: 'Hitungan HPP: bahan + ongkos jahit, atau beli + kirim.',
     terima: '.jpg,.jpeg,.png,.webp,.pdf',
   },
   {
     id: 'kalkulasi-selling-price',
     judul: 'Bukti Kalkulasi Selling Price',
-    keterangan: 'Harga jual = HPP × margin global yang sama untuk semua produk.',
+    terima: '.jpg,.jpeg,.png,.webp,.pdf',
+  },
+] as const;
+
+/**
+ * Bukti tahap Finance Validate — satu kotak: screenshot mutasi rekening.
+ *
+ * Stage ini cuma buat upload SS mutasi (fany 2026-11-10): daftar temuan
+ * dihapus, karena kartu tidak bisa sampai ke sini tanpa menyelesaikan stage
+ * sebelumnya. Berbeda dengan bukti HPP, bukti ini MENAHAN kartu — tombol
+ * Selesaikan validasi mati sampai SS-nya diunggah.
+ */
+export const JENIS_BUKTI_FINANCE_VALIDATE = [
+  {
+    id: 'bukti-mutasi-rekening',
+    judul: 'SS Mutasi Rekening',
     terima: '.jpg,.jpeg,.png,.webp,.pdf',
   },
 ] as const;
@@ -819,7 +899,7 @@ export const JENIS_BUKTI_HPP = [
 export function jenisBuktiTahap(
   tahap: 'invoice-logistic' | 'invoice-product' | 'upload',
   flowTransaction?: string
-): readonly { id: string; judul: string; keterangan: string; terima: string }[] {
+): readonly { id: string; judul: string; terima: string }[] {
   if (tahap === 'invoice-logistic') return JENIS_BUKTI_INVOICE_LOGISTIC;
   if (tahap === 'upload') return JENIS_BUKTI_UPLOAD;
   const jalur = JENIS_BUKTI_FLOW.find((f) => f.value === flowTransaction);
@@ -870,24 +950,29 @@ export type BuktiTahapAkhir = Record<string, Record<string, BerkasBukti[]>>;
 /**
  * Satu peristiwa kedatangan barang.
  *
- * `datang` dan `reject` DIPISAH, bukan disimpan sebagai satu angka bersih.
- * Yang dicatat orang di lapangan adalah "20 datang, 2 rusak" — dan dua angka
- * itu yang dipakai untuk menghitung `Masuk Stok = Datang − Reject`. Kalau yang
- * disimpan cuma hasil bersihnya, angka reject-nya hilang dan tidak ada cara
- * menjawab "berapa yang ditolak bulan ini" tanpa membuka ulang foto buktinya.
+ * Yang dicatat adalah pcs yang DATANG per varian — dan semuanya masuk stok.
+ * Kolom Reject dan Keterangan Reject DIHAPUS dari form Catat Barang Datang
+ * (keputusan pemilik 2026-10-27): barang yang datang tetap diterima dan
+ * masuk stok, jadi tidak ada angka tolak yang mengurangi `Masuk Stok`.
  */
+/** Satu berkas bukti untuk satu kedatangan (foto terima / surat jalan). */
+export interface BuktiKedatangan {
+  /** Jenis bukti Receive (`JENIS_BUKTI_RECEIVE`). */
+  jenis: 'Bukti Terima' | 'Surat Jalan';
+  /** Nama berkas. */
+  nama: string;
+}
+
 export interface Kedatangan {
   /** Nomor urut per kartu, 1..n. Ditampilkan sebagai badge `Receipt #n`. */
   urut: number;
   tanggal: string;
-  /** Id dari `LOKASI_TERIMA` di `lib/opsi.ts` — bukan teks bebas. */
+  /** Id dari `LOKASI_TERIMA` di `lib/opsi.ts` — bukan teks bebas. Selalu 'gudang'. */
   lokasi: string;
-  /** Id dari `SUMBER_TERIMA` — menentukan apa yang terjadi setelah disimpan. */
+  /** Id dari `SUMBER_TERIMA` — selalu 'stok': semua barang masuk stok gudang. */
   sumber: string;
-  /** Pcs datang fisik per kunci varian, SEBELUM dikurangi reject. */
+  /** Pcs datang fisik per kunci varian. Sama dengan yang masuk stok. */
   datang: Record<string, number>;
-  /** Pcs reject per kunci varian. */
-  reject: Record<string, number>;
   /**
    * Angka yang tertulis di surat jalan vendor, kalau ada.
    *
@@ -898,8 +983,6 @@ export interface Kedatangan {
    * muncul dari selisih yang memang bukan urusan stage ini.
    */
   suratJalanQty?: number;
-  /** Kenapa ada reject. Opsional — menjawab "kenapa" tanpa perlu rapat. */
-  keterangan: string;
   /** Nama pencatat, dari sesi yang login (`GET /api/me`). Kosong = belum ada. */
   dicatatOleh: string;
   /**
@@ -912,6 +995,11 @@ export interface Kedatangan {
    * begitu draft-nya dihapus, angkanya berubah lagi tanpa jejak.
    */
   status: 'draft' | 'final';
+  /**
+   * Bukti receipt ini (foto terima / surat jalan). Per receipt, bukan per
+   * kartu — tiap kedatangan punya foto dan surat jalannya sendiri.
+   */
+  bukti?: BuktiKedatangan[];
 }
 
 /** Kedatangan per kartu, dua tingkat seperti store bukti lainnya. */
@@ -922,13 +1010,11 @@ export const JENIS_BUKTI_RECEIVE = [
   {
     id: 'bukti-terima',
     judul: 'Bukti Terima',
-    keterangan: 'Foto barang saat diterima, sebelum dihitung per varian.',
     terima: '.jpg,.jpeg,.png,.webp',
   },
   {
     id: 'surat-jalan',
     judul: 'Surat Jalan',
-    keterangan: 'Surat jalan dari vendor — dasar kesesuaian di papan White Label.',
     terima: '.pdf,.jpg,.jpeg,.png,.webp',
   },
 ] as const;
@@ -945,12 +1031,14 @@ export const JENIS_BUKTI_RECEIVE = [
  */
 export type BuktiReceive = Record<string, Record<string, BerkasBukti[]>>;
 
-/** Masuk stok satu varian pada satu kedatangan: `datang − reject`, tidak negatif. */
+/** Masuk stok satu varian pada satu kedatangan: sama dengan yang datang. */
 export function masukStokKedatangan(k: Kedatangan, kunci: string): number {
-  // Tidak pernah negatif: reject yang lebih besar dari yang datang itu salah
-  // ketik, dan mengembalikan angka negatif akan mengurangi stok varian lain
-  // lewat penjumlahan total — diam-diam, tanpa ada baris yang terlihat salah.
-  return Math.max(0, (k.datang[kunci] ?? 0) - (k.reject[kunci] ?? 0));
+  // Semua barang yang datang masuk stok (keputusan pemilik 2026-10-27 —
+  // kolom Reject dihapus dari form). Tidak pernah negatif: angka datang
+  // negatif itu salah ketik, dan mengembalikannya akan mengurangi stok
+  // varian lain lewat penjumlahan total — diam-diam, tanpa ada baris yang
+  // terlihat salah.
+  return Math.max(0, k.datang[kunci] ?? 0);
 }
 
 /** Ringkasan penerimaan satu kartu — sumber empat kartu angka di mockup. */
@@ -1005,8 +1093,8 @@ export function ringkasTerima(kartu: KartuPdff, kedatangan: Kedatangan[]): Ringk
  * Satu baris tabel penerimaan per varian — persis kolom mockup owner.
  *
  * `draft` adalah kedatangan yang SEDANG diisi. Kalau tidak ada, kolom "Datang
- * Sekarang", "Reject", dan "Masuk Stok" berisi nol dan "Sisa" tetap dihitung
- * dari yang sudah tercatat.
+ * Sekarang" dan "Masuk Stok" berisi nol dan "Sisa" tetap dihitung dari yang
+ * sudah tercatat.
  *
  * "Sisa" sengaja IKUT menghitung draft, bukan hanya yang tersimpan. Yang
  * mengetik perlu melihat sisanya bergerak saat ia mengetik — kalau angkanya
@@ -1023,8 +1111,7 @@ export interface BarisPenerimaan {
   sudahDatang: number;
   /** Datang fisik pada draft yang sedang diisi. */
   datang: number;
-  reject: number;
-  /** `datang − reject` pada draft. */
+  /** Sama dengan `datang` pada draft: semua yang datang masuk stok. */
   masuk: number;
   /** `plan − (sudahDatang + masuk)`, tidak negatif. */
   sisa: number;
@@ -1038,7 +1125,6 @@ export function barisPenerimaan(
   return barisVarian(kartu).map((b) => {
     const sudah = ringkas.sudahDatang[b.kunci] ?? 0;
     const datang = draft?.datang[b.kunci] ?? 0;
-    const reject = draft?.reject[b.kunci] ?? 0;
     const masuk = draft ? masukStokKedatangan(draft, b.kunci) : 0;
     return {
       kunci: b.kunci,
@@ -1048,7 +1134,6 @@ export function barisPenerimaan(
       plan: b.qty,
       sudahDatang: sudah,
       datang,
-      reject,
       masuk,
       sisa: Math.max(0, b.qty - (sudah + masuk)),
     };
@@ -1065,8 +1150,8 @@ export function barisPenerimaan(
  *     KOSONG. Yang dipertunjukkan: sisa per varian dan "Receipt #3" yang siap
  *     diisi.
  *   * `w-04` Belle Cardigan (White Label) — satu kedatangan selesai + satu
- *     DRAFT berisi angka. Yang dipertunjukkan: `Masuk Stok = Datang − Reject`
- *     sudah terlihat di layar, dan badge-nya berbunyi "Draft".
+ *     DRAFT berisi angka. Yang dipertunjukkan: `Masuk Stok` sama dengan yang
+ *     datang sudah terlihat di layar, dan badge-nya berbunyi "Draft".
  */
 export const KEDATANGAN_CONTOH: KedatanganKartu = {
   'p-06': [
@@ -1076,10 +1161,12 @@ export const KEDATANGAN_CONTOH: KedatanganKartu = {
       lokasi: 'gudang',
       sumber: 'stok',
       datang: { 'BLK|S': 25, 'BLK|M': 30, 'BLK|L': 25 },
-      reject: {},
-      keterangan: '',
       dicatatOleh: 'Jan Chun Siong',
       status: 'final',
+      bukti: [
+        { jenis: 'Bukti Terima', nama: 'terima-aluna-080926.jpg' },
+        { jenis: 'Surat Jalan', nama: 'SJ-ALN-080926.pdf' },
+      ],
     },
     {
       urut: 2,
@@ -1087,10 +1174,75 @@ export const KEDATANGAN_CONTOH: KedatanganKartu = {
       lokasi: 'gudang',
       sumber: 'stok',
       datang: { 'IVR|S': 25, 'IVR|M': 30 },
-      reject: {},
-      keterangan: '',
-      dicatatOleh: 'Jan Chun Siang',
+      dicatatOleh: 'Jan Chun Siong',
       status: 'final',
+      bukti: [
+        { jenis: 'Bukti Terima', nama: 'terima-aluna-150926.jpg' },
+        { jenis: 'Surat Jalan', nama: 'SJ-ALN-150926.pdf' },
+      ],
+    },
+  ],
+  'p-07': [
+    {
+      urut: 1,
+      tanggal: '2026-09-10',
+      lokasi: 'gudang',
+      sumber: 'stok',
+      datang: { 'CRM|S': 24, 'CRM|M': 24, 'CRM|L': 24, 'CRM|XL': 24 },
+      dicatatOleh: 'Jan Chun Siong',
+      status: 'final',
+      bukti: [
+        { jenis: 'Bukti Terima', nama: 'terima-livia-100926.jpg' },
+        { jenis: 'Surat Jalan', nama: 'SJ-LIV-100926.pdf' },
+      ],
+    },
+  ],
+  'p-08': [
+    {
+      urut: 1,
+      tanggal: '2026-09-12',
+      lokasi: 'gudang',
+      sumber: 'stok',
+      datang: { 'BLK|S': 20, 'BLK|M': 25, 'BLK|L': 20, 'SGE|S': 20, 'SGE|M': 25, 'SGE|L': 20 },
+      dicatatOleh: 'Jan Chun Siong',
+      status: 'final',
+      bukti: [
+        { jenis: 'Bukti Terima', nama: 'terima-vera-120926.jpg' },
+        { jenis: 'Surat Jalan', nama: 'SJ-VRA-120926.pdf' },
+      ],
+    },
+  ],
+  'p-09': [
+    {
+      urut: 1,
+      tanggal: '2026-09-15',
+      lokasi: 'gudang',
+      sumber: 'stok',
+      datang: { 'NVY|S': 30, 'NVY|M': 40, 'NVY|L': 40, 'WHT|S': 25, 'WHT|M': 35, 'WHT|L': 30 },
+      dicatatOleh: 'Jan Chun Siong',
+      status: 'final',
+      bukti: [
+        { jenis: 'Bukti Terima', nama: 'terima-nara-150926.jpg' },
+        { jenis: 'Surat Jalan', nama: 'SJ-NRA-150926.pdf' },
+      ],
+    },
+  ],
+  // Rowe Tee (fany 2026-11-04): Receive cukup 1× datang, dan datang SEMUA —
+  // tidak ada lebih atau kurang, jadi tidak ada solution. Satu receipt ini
+  // yang dipakai tanggal invoice product-nya (tanggal datang terakhir).
+  'p-10': [
+    {
+      urut: 1,
+      tanggal: '2026-09-18',
+      lokasi: 'gudang',
+      sumber: 'stok',
+      datang: { 'BLK|S': 35, 'BLK|M': 45, 'BLK|L': 45, 'CRM|S': 25, 'CRM|M': 30, 'CRM|L': 20 },
+      dicatatOleh: 'Jan Chun Siong',
+      status: 'final',
+      bukti: [
+        { jenis: 'Bukti Terima', nama: 'terima-rowe-180926.jpg' },
+        { jenis: 'Surat Jalan', nama: 'SJ-ROWE-180926.pdf' },
+      ],
     },
   ],
   'w-04': [
@@ -1100,8 +1252,6 @@ export const KEDATANGAN_CONTOH: KedatanganKartu = {
       lokasi: 'gudang',
       sumber: 'stok',
       datang: { 'CRM|S': 25, 'CRM|M': 30, 'NVY|S': 20 },
-      reject: {},
-      keterangan: '',
       dicatatOleh: 'Jan Chun Siong',
       status: 'final',
       suratJalanQty: 75,
@@ -1109,17 +1259,231 @@ export const KEDATANGAN_CONTOH: KedatanganKartu = {
     {
       urut: 2,
       tanggal: '2026-09-22',
-      lokasi: 'konveksi',
+      lokasi: 'gudang',
       sumber: 'stok',
-      // Reject 2 pcs pada satu varian: angka inilah yang membuat
-      // `Masuk Stok = Datang − Reject` terbaca di layar tanpa perlu diketik.
       datang: { 'CRM|L': 25, 'NVY|M': 25, 'NVY|L': 25 },
-      reject: { 'CRM|L': 2 },
-      keterangan: 'Dua pcs jahitan miring, dikembalikan ke konveksi.',
-      dicatatOleh: 'Jan Chun Siang',
+      dicatatOleh: 'Jan Chun Siong',
       status: 'draft',
     },
   ],
+  // Belle Cardigan (w-04) DIBIARKAN apa adanya (fany 2026-11-05): 1 receipt
+  // final 75 pcs + 1 draft 75 pcs, supaya badge Draft-nya kelihatan.
+  'w-05': [
+    {
+      urut: 1,
+      tanggal: '2026-09-11',
+      lokasi: 'gudang',
+      sumber: 'stok',
+      datang: { 'WHT|S': 25, 'WHT|M': 30, 'WHT|L': 30, 'CRM|S': 25, 'CRM|M': 30, 'CRM|L': 25 },
+      dicatatOleh: 'Jan Chun Siong',
+      status: 'final',
+      suratJalanQty: 165,
+      bukti: [
+        { jenis: 'Bukti Terima', nama: 'terima-iris-110926.jpg' },
+        { jenis: 'Surat Jalan', nama: 'SJ-IRIS-110926.pdf' },
+      ],
+    },
+  ],
+  'w-06': [
+    {
+      urut: 1,
+      tanggal: '2026-09-14',
+      lokasi: 'gudang',
+      sumber: 'stok',
+      datang: { 'BLK|S': 35, 'BLK|M': 40, 'BLK|L': 40, 'BLK|XL': 35, 'NVY|S': 35, 'NVY|M': 40, 'NVY|L': 40, 'NVY|XL': 35 },
+      dicatatOleh: 'Jan Chun Siong',
+      status: 'final',
+      suratJalanQty: 300,
+      bukti: [
+        { jenis: 'Bukti Terima', nama: 'terima-luna-140926.jpg' },
+        { jenis: 'Surat Jalan', nama: 'SJ-LUNA-140926.pdf' },
+      ],
+    },
+  ],
+  'w-07': [
+    {
+      urut: 1,
+      tanggal: '2026-09-17',
+      lokasi: 'gudang',
+      sumber: 'stok',
+      datang: { 'CRM|S': 35, 'CRM|M': 40, 'CRM|L': 35, 'NVY|S': 30, 'NVY|M': 35, 'NVY|L': 35 },
+      dicatatOleh: 'Jan Chun Siong',
+      status: 'final',
+      suratJalanQty: 210,
+      bukti: [
+        { jenis: 'Bukti Terima', nama: 'terima-maya-170926.jpg' },
+        { jenis: 'Surat Jalan', nama: 'SJ-MAYA-170926.pdf' },
+      ],
+    },
+  ],
+  // Zara Dress: 1× datang, semua 120 pcs, tanpa solution — sama seperti
+  // Rowe Tee di Production.
+  'w-08': [
+    {
+      urut: 1,
+      tanggal: '2026-09-21',
+      lokasi: 'gudang',
+      sumber: 'stok',
+      datang: { 'NVY|XS': 20, 'NVY|S': 25, 'NVY|M': 30, 'NVY|L': 25, 'NVY|XL': 20 },
+      dicatatOleh: 'Jan Chun Siong',
+      status: 'final',
+      suratJalanQty: 120,
+      bukti: [
+        { jenis: 'Bukti Terima', nama: 'terima-zara-210926.jpg' },
+        { jenis: 'Surat Jalan', nama: 'SJ-ZARA-210926.pdf' },
+      ],
+    },
+  ],
+};
+
+// ===== Data contoh stage sebelumnya (fany 2026-11-04) =====
+//
+// Kartu di stage lanjut HARUS membawa isi stage sebelumnya: kartu yang sudah
+// lewat Cutting menampilkan pcs + buktinya, yang sudah lewat Receive
+// menampilkan receipt-nya, dan seterusnya. Stage yang belum sampai tetap
+// kosong — tidak ada datanya di sini, karena kartunya memang belum sampai
+// situ. Prinsip yang sama dipakai di `KEDATANGAN_CONTOH` di atas.
+//
+// Bukti-buktinya gambar PLACEHOLDER (SVG data URI, bukan berkas sungguhan):
+// "bukti upload harusnya udah ada, image kosongan aja gapapa". `<img>` di
+// `KotakBukti` bisa menampilkannya seperti foto biasa, tanpa berkas di
+// `public/` dan tanpa blob URL.
+
+/** Satu berkas bukti contoh: gambar placeholder berlabel, bukan berkas asli. */
+function buktiContoh(nama: string, label: string): BerkasBukti {
+  const svg =
+    `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300">` +
+    `<rect width="400" height="300" fill="#e2e8f0"/>` +
+    `<text x="200" y="140" font-family="sans-serif" font-size="26" fill="#64748b" text-anchor="middle">${label}</text>` +
+    `<text x="200" y="178" font-family="sans-serif" font-size="16" fill="#94a3b8" text-anchor="middle">CONTOH</text>` +
+    `</svg>`;
+  return { nama, ukuran: svg.length, tipe: 'image/svg+xml', url: `data:image/svg+xml;utf8,${encodeURIComponent(svg)}` };
+}
+
+/**
+ * Pcs cutting per kartu yang sudah lewat Cutting — isinya plan qty tiap
+ * varian (tidak ada varian yang tidak dipotong di kartu contoh ini).
+ *
+ * Aluna (p-06) dan semua kartu sesudahnya; kartu di Cutting atau sebelumnya
+ * tidak ada di sini, karena pekerjaannya memang masih berjalan.
+ */
+export const CUTTING_PCS_CONTOH: CuttingPcs = {
+  'p-06': { 'BLK|S': 25, 'BLK|M': 30, 'BLK|L': 25, 'IVR|S': 25, 'IVR|M': 30, 'IVR|L': 30, 'IVR|XL': 15 },
+  'p-07': { 'CRM|S': 24, 'CRM|M': 24, 'CRM|L': 24, 'CRM|XL': 24 },
+  'p-08': { 'BLK|S': 20, 'BLK|M': 25, 'BLK|L': 20, 'SGE|S': 20, 'SGE|M': 25, 'SGE|L': 20 },
+  'p-09': { 'NVY|S': 30, 'NVY|M': 40, 'NVY|L': 40, 'WHT|S': 25, 'WHT|M': 35, 'WHT|L': 30 },
+  'p-10': { 'BLK|S': 35, 'BLK|M': 45, 'BLK|L': 45, 'CRM|S': 25, 'CRM|M': 30, 'CRM|L': 20 },
+};
+
+/** Bukti Cutting per kartu yang sudah lewat Cutting (dua jenis, placeholder). */
+export const BUKTI_CUTTING_CONTOH: BuktiCutting = {
+  'p-06': {
+    'laporan-potong': [buktiContoh('laporan-potong-aluna.png', 'Laporan Potong Kain')],
+    'register-cutting': [buktiContoh('register-cutting-aluna.png', 'Register Cutting PDFF')],
+  },
+  'p-07': {
+    'laporan-potong': [buktiContoh('laporan-potong-livia.png', 'Laporan Potong Kain')],
+    'register-cutting': [buktiContoh('register-cutting-livia.png', 'Register Cutting PDFF')],
+  },
+  'p-08': {
+    'laporan-potong': [buktiContoh('laporan-potong-vera.png', 'Laporan Potong Kain')],
+    'register-cutting': [buktiContoh('register-cutting-vera.png', 'Register Cutting PDFF')],
+  },
+  'p-09': {
+    'laporan-potong': [buktiContoh('laporan-potong-nara.png', 'Laporan Potong Kain')],
+    'register-cutting': [buktiContoh('register-cutting-nara.png', 'Register Cutting PDFF')],
+  },
+  'p-10': {
+    'laporan-potong': [buktiContoh('laporan-potong-rowe.png', 'Laporan Potong Kain')],
+    'register-cutting': [buktiContoh('register-cutting-rowe.png', 'Register Cutting PDFF')],
+  },
+};
+
+/**
+ * Bukti HPP & Price per kartu yang sudah lewat HPP — Vera (p-08) dan
+ * seterusnya. Livia (p-07) tidak ada di sini: ia masih di Invoice Product,
+ * HPP-nya belum dihitung.
+ */
+export const BUKTI_HPP_CONTOH: Record<string, Record<string, BerkasBukti[]>> = {
+  'p-08': {
+    'kalkulasi-hpp': [buktiContoh('kalkulasi-hpp-vera.png', 'Kalkulasi HPP')],
+    'kalkulasi-selling-price': [buktiContoh('kalkulasi-selling-price-vera.png', 'Kalkulasi Selling Price')],
+  },
+  'p-09': {
+    'kalkulasi-hpp': [buktiContoh('kalkulasi-hpp-nara.png', 'Kalkulasi HPP')],
+    'kalkulasi-selling-price': [buktiContoh('kalkulasi-selling-price-nara.png', 'Kalkulasi Selling Price')],
+  },
+  'p-10': {
+    'kalkulasi-hpp': [buktiContoh('kalkulasi-hpp-rowe.png', 'Kalkulasi HPP')],
+    'kalkulasi-selling-price': [buktiContoh('kalkulasi-selling-price-rowe.png', 'Kalkulasi Selling Price')],
+  },
+  // White Label (fany 2026-11-05): Maya Top masih di Upload, jadi bukti
+  // HPP-nya sudah ada; Luna Pants masih di HPP, jadi belum.
+  'w-07': {
+    'kalkulasi-hpp': [buktiContoh('kalkulasi-hpp-maya.png', 'Kalkulasi HPP')],
+    'kalkulasi-selling-price': [buktiContoh('kalkulasi-selling-price-maya.png', 'Kalkulasi Selling Price')],
+  },
+  'w-08': {
+    'kalkulasi-hpp': [buktiContoh('kalkulasi-hpp-zara.png', 'Kalkulasi HPP')],
+    'kalkulasi-selling-price': [buktiContoh('kalkulasi-selling-price-zara.png', 'Kalkulasi Selling Price')],
+  },
+};
+
+/**
+ * Bukti tiga tahap akhir per kartu yang sudah melewatinya.
+ *
+ * Invoice Product (semua `livou_transfer`, fany 2026-11-04): Vera, Nara,
+ * Rowe. Upload: hanya Rowe yang sudah lewat — Nara masih di Upload, jadi
+ * bukti + jumlah upload POS-nya memang masih kosong.
+ */
+export const BUKTI_TAHAP_CONTOH: BuktiTahapAkhir = {
+  'p-08': {
+    invoiceProduct: [buktiContoh('invoice-product-vera.png', 'Invoice Product')],
+    proofPaymentProduct: [buktiContoh('bukti-pembayaran-vera.png', 'Bukti Pembayaran Product')],
+  },
+  'p-09': {
+    invoiceProduct: [buktiContoh('invoice-product-nara.png', 'Invoice Product')],
+    proofPaymentProduct: [buktiContoh('bukti-pembayaran-nara.png', 'Bukti Pembayaran Product')],
+  },
+  'p-10': {
+    invoiceProduct: [buktiContoh('invoice-product-rowe.png', 'Invoice Product')],
+    proofPaymentProduct: [buktiContoh('bukti-pembayaran-rowe.png', 'Bukti Pembayaran Product')],
+    proofUploadEcommerce: [buktiContoh('proof-upload-ecommerce-rowe.png', 'Proof Upload Ecommerce')],
+    uploadPos: [buktiContoh('upload-pos-rowe.png', 'Upload POS')],
+  },
+  // White Label (fany 2026-11-05): bukti Invoice Logistic untuk semua kartu
+  // yang sudah lewat tahap itu; Invoice Product untuk yang sudah lewat
+  // tahap itu; Upload hanya untuk Zara Dress yang sudah lewat semuanya.
+  // Belle Cardigan (w-04) baru lewat Invoice Logistic — Receive-nya masih
+  // berjalan (draft).
+  'w-04': {
+    invoiceLogistic: [buktiContoh('invoice-logistic-belle.png', 'Invoice Logistic')],
+    proofPaymentLogistic: [buktiContoh('bukti-pembayaran-logistic-belle.png', 'Bukti Pembayaran Logistic')],
+  },
+  'w-05': {
+    invoiceLogistic: [buktiContoh('invoice-logistic-iris.png', 'Invoice Logistic')],
+    proofPaymentLogistic: [buktiContoh('bukti-pembayaran-logistic-iris.png', 'Bukti Pembayaran Logistic')],
+  },
+  'w-06': {
+    invoiceLogistic: [buktiContoh('invoice-logistic-luna.png', 'Invoice Logistic')],
+    proofPaymentLogistic: [buktiContoh('bukti-pembayaran-logistic-luna.png', 'Bukti Pembayaran Logistic')],
+    invoiceProduct: [buktiContoh('invoice-product-luna.png', 'Invoice Product')],
+    proofPaymentProduct: [buktiContoh('bukti-pembayaran-luna.png', 'Bukti Pembayaran Product')],
+  },
+  'w-07': {
+    invoiceLogistic: [buktiContoh('invoice-logistic-maya.png', 'Invoice Logistic')],
+    proofPaymentLogistic: [buktiContoh('bukti-pembayaran-logistic-maya.png', 'Bukti Pembayaran Logistic')],
+    invoiceProduct: [buktiContoh('invoice-product-maya.png', 'Invoice Product')],
+    proofPaymentProduct: [buktiContoh('bukti-pembayaran-maya.png', 'Bukti Pembayaran Product')],
+  },
+  'w-08': {
+    invoiceLogistic: [buktiContoh('invoice-logistic-zara.png', 'Invoice Logistic')],
+    proofPaymentLogistic: [buktiContoh('bukti-pembayaran-logistic-zara.png', 'Bukti Pembayaran Logistic')],
+    invoiceProduct: [buktiContoh('invoice-product-zara.png', 'Invoice Product')],
+    proofPaymentProduct: [buktiContoh('bukti-pembayaran-zara.png', 'Bukti Pembayaran Product')],
+    proofUploadEcommerce: [buktiContoh('proof-upload-ecommerce-zara.png', 'Proof Upload Ecommerce')],
+    uploadPos: [buktiContoh('upload-pos-zara.png', 'Upload POS')],
+  },
 };
 
 /**
@@ -1187,11 +1551,32 @@ export function ringkasCutting(
  * ukuran yang sama tercatat dua kali, dan dua baris seperti itu akan berbagi
  * satu kunci sehingga mengetik angka di satu baris ikut mengubah baris lain.
  */
+/** Satu entri diskusi kartu: pesan biasa atau breaker pindah stage. */
+export interface PesanDiskusi {
+  id: string;
+  /** 'pesan' = chat biasa; 'breaker' = penanda pindah stage di tengah chat. */
+  tipe: 'pesan' | 'breaker';
+  /**
+   * Pengirim pesan; untuk breaker = orang yang memindahkan stage (pic kartu
+   * untuk contoh, nama akun untuk breaker baru). Breaker tanpa pengirim
+   * tampil tanpa nama (judul aslinya saja).
+   */
+  pengirim?: string;
+  /** Isi pesan, atau teks breaker ("Disetujui, lanjut ke Prepare. • 26 Okt 2026 · 15:40"). */
+  teks: string;
+  /** Jam kirim, sudah berbentuk tampil ("15:40") — bukan ISO mentah. */
+  waktu: string;
+  /** Tanggal kirim, sudah berbentuk tampil ("26 Okt 2026"). */
+  tanggal: string;
+}
+
 export interface BarisVarian {
   warna: string;
   kode: string;
   ukuran: string;
   qty: number;
+  /** Stok yang bisa dijual — lihat `BarisUkuran.stokBisaJual`. */
+  stokBisaJual?: number;
   /** Kunci stabil baris ini di dalam kartunya — dihitung oleh `barisVarian()`. */
   kunci: string;
 }
@@ -1208,6 +1593,7 @@ export function barisVarian(kartu: KartuPdff): BarisVarian[] {
         kode: w.kode,
         ukuran: p.ukuran,
         qty: p.qty,
+        stokBisaJual: p.stokBisaJual,
         kunci: ke === 1 ? teks : `${teks}#${ke}`,
       };
     })
@@ -1340,6 +1726,20 @@ interface BahanKartu {
   kain: SpesifikasiKain[];
   /** Diisi papan Production saja — lihat `ongkosJahit` di `DetailKartu`. */
   ongkosJahit?: { perPcs: number };
+  /**
+   * Contoh isi diskusi (data contoh saja, permintaan pemilik 2026-10-30
+   * supaya panel Discussion tidak kosong saat pertama dibuka).
+   */
+  diskusi?: PesanDiskusi[];
+  /**
+   * Isi tahap akhir yang sudah dilewati kartu ini (data contoh saja).
+   *
+   * Kartu di stage lanjut HARUS membawa isian stage sebelumnya (fany
+   * 2026-11-04): tanggal invoice product, jalur transaksi, jumlah upload
+   * POS, kode shipment. Stage yang belum sampai tetap kosong — `undefined`
+   * berarti "belum sampai situ", bukan "kosong".
+   */
+  tahapAkhir?: DataTahapAkhir;
 }
 
 function kartu(b: BahanKartu): KartuPdff {
@@ -1370,6 +1770,8 @@ function kartu(b: BahanKartu): KartuPdff {
       // yang salah, tanpa ada yang salah.
       ...(b.ongkosJahit ? { ongkosJahit: b.ongkosJahit } : {}),
     },
+    ...(b.diskusi ? { diskusi: b.diskusi } : {}),
+    ...(b.tahapAkhir ? { tahapAkhir: b.tahapAkhir } : {}),
   };
 }
 
@@ -1401,6 +1803,58 @@ export const KARTU_PRODUCTION: KartuPdff[] = [
   kartu({
     id: 'p-01',
     stage: 'propose',
+    diskusi: [
+      {
+        id: 'p-01-d1',
+        tipe: 'pesan',
+        pengirim: 'Rani',
+        teks: 'Elodie Top sudah masuk Propose, plan 145 pcs Black dan Ivory. Mohon dicek dulu sebelum di-approve ya.',
+        waktu: '09:20',
+        tanggal: '26 May 2026',
+      },
+      {
+        id: 'p-01-d2',
+        tipe: 'pesan',
+        pengirim: 'Kamu',
+        teks: 'Sudah dicek, plan qty-nya sesuai. Vendor Inhouse sudah konfirmasi bisa jalan.',
+        waktu: '09:34',
+        tanggal: '26 May 2026',
+      },
+      {
+        id: 'p-01-d3',
+        tipe: 'pesan',
+        pengirim: 'Jan Chun Siong',
+        teks: 'Sip, tinggal approve saja kalau begitu.',
+        waktu: '10:02',
+        tanggal: '26 May 2026',
+      },
+      // Rangkaian 3 bubble dari orang lain (contoh fany 2026-11-02, buat
+      // lihat tampilan grouping: avatar + nama hanya di bubble pertama).
+      {
+        id: 'p-01-d4',
+        tipe: 'pesan',
+        pengirim: 'Rani',
+        teks: 'Oh iya, rinciannya Black 90 pcs, Ivory 55 pcs ya.',
+        waktu: '10:15',
+        tanggal: '26 May 2026',
+      },
+      {
+        id: 'p-01-d5',
+        tipe: 'pesan',
+        pengirim: 'Rani',
+        teks: 'Kainnya sudah dicek, stoknya cukup untuk 145 pcs.',
+        waktu: '10:16',
+        tanggal: '26 May 2026',
+      },
+      {
+        id: 'p-01-d6',
+        tipe: 'pesan',
+        pengirim: 'Rani',
+        teks: 'Jadi tinggal approve aja, habis itu langsung jalan.',
+        waktu: '10:17',
+        tanggal: '26 May 2026',
+      },
+    ],
     productName: 'Elodie Top',
     workcode: 'PDFF_CSC-TOP-17_B-00_PRDN',
     batch: 'B-00',
@@ -1503,11 +1957,47 @@ export const KARTU_PRODUCTION: KartuPdff[] = [
     stage: 'prepare',
     productName: 'Sora Top',
     workcode: 'PDFF_CSC-TOP-21_B-01_PRDN',
+    diskusi: [
+      {
+        id: 'p-03-d1',
+        tipe: 'breaker',
+        // Pemindah = pic kartu (provisional — siapa yang dulu memindahkan
+        // kartu contoh ini tidak tercatat di mana pun).
+        pengirim: 'Jan Chun Siong',
+        teks: 'Disetujui, lanjut ke Prepare. • 07 May 2026 · 11:05',
+        waktu: '11:05',
+        tanggal: '07 May 2026',
+      },
+      {
+        id: 'p-03-d2',
+        tipe: 'pesan',
+        pengirim: 'Rani',
+        teks: 'Bahan Sora Top sudah dicek, 7 dari 7 siap. Kain crepe black dan ivory aman.',
+        waktu: '11:20',
+        tanggal: '07 May 2026',
+      },
+      {
+        id: 'p-03-d3',
+        tipe: 'pesan',
+        pengirim: 'Kamu',
+        teks: 'Sip, kalau semua ready bisa lanjut ke Cutting hari ini.',
+        waktu: '11:47',
+        tanggal: '07 May 2026',
+      },
+      {
+        id: 'p-03-d4',
+        tipe: 'pesan',
+        pengirim: 'Jan Chun Siong',
+        teks: 'Label size M tinggal 150 pcs, cukup untuk 55 pcs. Lanjut ya.',
+        waktu: '13:15',
+        tanggal: '07 May 2026',
+      },
+    ],
     batch: 'B-01',
     kategoriVendor: 'Inhouse',
     namaVendor: 'Livou',
     dateRequest: '07 May 2026',
-    pic: 'Jan Chun Siang',
+    pic: 'Jan Chun Siong',
     inisial: 'JS',
     designCode: 'CSC-TOP-21',
     kategori: 'Top',
@@ -1607,7 +2097,7 @@ export const KARTU_PRODUCTION: KartuPdff[] = [
     kategoriVendor: 'Inhouse',
     namaVendor: 'Livou',
     dateRequest: '20 Jun 2026',
-    pic: 'Jan Chun Siang',
+    pic: 'Jan Chun Siong',
     inisial: 'JS',
     designCode: 'CSC-DRS-02',
     kategori: 'Dress',
@@ -1645,6 +2135,33 @@ export const KARTU_PRODUCTION: KartuPdff[] = [
     stage: 'receive',
     productName: 'Aluna Top',
     workcode: 'PDFF_CSC-TOP-33_B-02_PRDN',
+    diskusi: [
+      {
+        id: 'p-06-d1',
+        tipe: 'breaker',
+        // Pemindah = pic kartu (provisional — lihat p-03-d1).
+        pengirim: 'Jan Chun Siong',
+        teks: 'Pindah ke Receive. • 26 Apr 2026 · 14:10',
+        waktu: '14:10',
+        tanggal: '26 Apr 2026',
+      },
+      {
+        id: 'p-06-d2',
+        tipe: 'pesan',
+        pengirim: 'Rani',
+        teks: 'Kedatangan pertama Aluna Top sudah masuk 135 pcs, sisa 45 pcs.',
+        waktu: '14:32',
+        tanggal: '26 Apr 2026',
+      },
+      {
+        id: 'p-06-d3',
+        tipe: 'pesan',
+        pengirim: 'Kamu',
+        teks: 'Oke, ditunggu kedatangan keduanya. Kalau sudah lengkap langsung lanjut.',
+        waktu: '14:50',
+        tanggal: '26 Apr 2026',
+      },
+    ],
     batch: 'B-02',
     kategoriVendor: 'Inhouse',
     namaVendor: 'Livou',
@@ -1699,7 +2216,7 @@ export const KARTU_PRODUCTION: KartuPdff[] = [
     kategoriVendor: 'Inhouse',
     namaVendor: 'Livou',
     dateRequest: '12 May 2026',
-    pic: 'Jan Chun Siang',
+    pic: 'Jan Chun Siong',
     inisial: 'JS',
     designCode: 'CSC-BLS-05',
     kategori: 'Top',
@@ -1777,6 +2294,17 @@ export const KARTU_PRODUCTION: KartuPdff[] = [
       },
     ],
     ongkosJahit: { perPcs: 15000 },
+    // Sudah lewat Invoice Product (fany 2026-11-04): tanggal invoice =
+    // tanggal datang terakhir, jalur transaksi livou_transfer.
+    tahapAkhir: {
+      kodeShipmentLivou: 'SHP-2026-0912',
+      dateInvoiceProduct: '2026-09-12',
+      flowTransaction: 'livou_transfer',
+      // CONTOH (fany 2026-11-10): Rp100.000 × plan pcs (130 pcs) — bukan angka
+      // asli; tanggal payment = tanggal invoice.
+      totalPaymentProduct: 13000000,
+      datePaymentProduct: '2026-09-12',
+    },
   }),
 
   kartu({
@@ -1788,7 +2316,7 @@ export const KARTU_PRODUCTION: KartuPdff[] = [
     kategoriVendor: 'Inhouse',
     namaVendor: 'Livou',
     dateRequest: '08 May 2026',
-    pic: 'Jan Chun Siang',
+    pic: 'Jan Chun Siong',
     inisial: 'JS',
     designCode: 'CSC-SHR-03',
     kategori: 'Top',
@@ -1826,6 +2354,15 @@ export const KARTU_PRODUCTION: KartuPdff[] = [
       },
     ],
     ongkosJahit: { perPcs: 15000 },
+    // Sudah lewat Invoice Product (fany 2026-11-04): tanggal invoice =
+    // tanggal datang terakhir, jalur transaksi livou_transfer.
+    tahapAkhir: {
+      kodeShipmentLivou: 'SHP-2026-0915',
+      dateInvoiceProduct: '2026-09-15',
+      flowTransaction: 'livou_transfer',
+      totalPaymentProduct: 20000000,
+      datePaymentProduct: '2026-09-15',
+    },
   }),
 
   kartu({
@@ -1875,6 +2412,18 @@ export const KARTU_PRODUCTION: KartuPdff[] = [
       },
     ],
     ongkosJahit: { perPcs: 15000 },
+    // Sudah lewat semua tahap (fany 2026-11-04): tanggal invoice product =
+    // tanggal datang terakhir (18 Sep 2026), jalur transaksi livou_transfer,
+    // jumlah upload POS = seluruh plan (200 pcs). Tidak ada solution: tidak
+    // ada masalah, barang datang semua.
+    tahapAkhir: {
+      kodeShipmentLivou: 'SHP-2026-0918',
+      dateInvoiceProduct: '2026-09-18',
+      flowTransaction: 'livou_transfer',
+      totalPaymentProduct: 20000000,
+      datePaymentProduct: '2026-09-18',
+      jumlahUploadPos: 200,
+    },
   }),
 ];
 
@@ -1907,7 +2456,7 @@ export const KARTU_WHITELABEL: KartuPdff[] = [
     kategoriVendor: 'China',
     namaVendor: 'Guangzhou Fashion',
     dateRequest: '02 Jun 2026',
-    pic: 'Jan Chun Siang',
+    pic: 'Jan Chun Siong',
     inisial: 'JS',
     designCode: 'CSC-SET-06',
     kategori: 'Set',
@@ -2046,7 +2595,7 @@ export const KARTU_WHITELABEL: KartuPdff[] = [
     kategoriVendor: 'China',
     namaVendor: 'Guangzhou Fashion',
     dateRequest: '19 May 2026',
-    pic: 'Jan Chun Siang',
+    pic: 'Jan Chun Siong',
     inisial: 'JS',
     designCode: 'CSC-CRD-07',
     kategori: 'Outer',
@@ -2083,6 +2632,13 @@ export const KARTU_WHITELABEL: KartuPdff[] = [
         },
       },
     ],
+    // Sudah lewat Invoice Logistic (fany 2026-11-05): tanggal invoice
+    // logistik + 2 bukti terisi. Receive masih berjalan (1 receipt final
+    // 75 pcs + 1 draft 75 pcs — dibiarkan apa adanya supaya badge Draft-nya
+    // kelihatan).
+    tahapAkhir: {
+      dateInvoiceLogistic: '2026-09-08',
+    },
   }),
 
   kartu({
@@ -2131,6 +2687,11 @@ export const KARTU_WHITELABEL: KartuPdff[] = [
         },
       },
     ],
+    // Sudah lewat Invoice Logistic (fany 2026-11-05). Invoice Product masih
+    // berjalan, jadi tanggal/flow/kode + buktinya memang masih kosong.
+    tahapAkhir: {
+      dateInvoiceLogistic: '2026-09-09',
+    },
   }),
 
   kartu({
@@ -2142,7 +2703,7 @@ export const KARTU_WHITELABEL: KartuPdff[] = [
     kategoriVendor: 'China',
     namaVendor: 'Guangzhou Fashion',
     dateRequest: '05 May 2026',
-    pic: 'Jan Chun Siang',
+    pic: 'Jan Chun Siong',
     inisial: 'JS',
     designCode: 'CSC-PNT-31',
     kategori: 'Pants',
@@ -2181,6 +2742,19 @@ export const KARTU_WHITELABEL: KartuPdff[] = [
         },
       },
     ],
+    // Sudah lewat Invoice Logistic + Invoice Product. Angka 30jt yang lama
+    // adalah CONTOH (Rp100.000 × 300 pcs, bukan angka asli) — diganti angka
+    // shipment yang sebenarnya (fany 2026-11-10 15:13 WIB, "5,2 juta yg
+    // bener"): 5.200.000 buat produk, 78.000 buat logistik, kode SH-ID-2609-004,
+    // tanggal 09 Sep 2026. Flow belum diketahui, jadi belum diisi.
+    tahapAkhir: {
+      kodeShipmentLivou: 'SH-ID-2609-004',
+      dateInvoiceLogistic: '2026-09-09',
+      totalPaymentLogistic: 78000,
+      dateInvoiceProduct: '2026-09-09',
+      totalPaymentProduct: 5200000,
+      datePaymentProduct: '2026-09-09',
+    },
   }),
 
   kartu({
@@ -2229,6 +2803,17 @@ export const KARTU_WHITELABEL: KartuPdff[] = [
         },
       },
     ],
+    // Sudah lewat Invoice Product (fany 2026-11-05): tanggal invoice =
+    // tanggal datang terakhir, jalur transaksi livou_transfer. Upload masih
+    // berjalan, jadi jumlah + bukti upload-nya memang masih kosong.
+    tahapAkhir: {
+      dateInvoiceLogistic: '2026-09-15',
+      kodeShipmentLivou: 'SHP-2026-0917',
+      dateInvoiceProduct: '2026-09-17',
+      flowTransaction: 'livou_transfer',
+      totalPaymentProduct: 21000000,
+      datePaymentProduct: '2026-09-17',
+    },
   }),
 
   kartu({
@@ -2240,7 +2825,7 @@ export const KARTU_WHITELABEL: KartuPdff[] = [
     kategoriVendor: 'China',
     namaVendor: 'Haining Silk Co',
     dateRequest: '20 Apr 2026',
-    pic: 'Jan Chun Siang',
+    pic: 'Jan Chun Siong',
     inisial: 'JS',
     designCode: 'CSC-DRS-28',
     kategori: 'Dress',
@@ -2269,5 +2854,18 @@ export const KARTU_WHITELABEL: KartuPdff[] = [
         },
       },
     ],
+    // Sudah lewat semua tahap (fany 2026-11-05): tanggal invoice product =
+    // tanggal datang terakhir (21 Sep 2026), jalur transaksi livou_transfer,
+    // jumlah upload POS = seluruh plan (120 pcs). Tidak ada solution: tidak
+    // ada masalah, barang datang semua.
+    tahapAkhir: {
+      dateInvoiceLogistic: '2026-09-18',
+      kodeShipmentLivou: 'SHP-2026-0921',
+      dateInvoiceProduct: '2026-09-21',
+      flowTransaction: 'livou_transfer',
+      totalPaymentProduct: 12000000,
+      datePaymentProduct: '2026-09-21',
+      jumlahUploadPos: 120,
+    },
   }),
 ];
