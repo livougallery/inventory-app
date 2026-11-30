@@ -4,12 +4,11 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "dev": "node index.js",
+    "dev": "([ -f frontend/dist/index.html ] || npm run build:frontend) && node index.js",
     "start": "node index.js",
     "build": "npm run build:frontend",
     "build:frontend": "([ -x frontend/node_modules/.bin/tsc ] || npm --prefix frontend install --include=dev) && npm --prefix frontend run build",
     "lint": "([ -x frontend/node_modules/.bin/oxlint ] || npm --prefix frontend install --include=dev) && npm --prefix frontend run lint",
-    "build": "npm --prefix frontend install && npm --prefix frontend run build",
     "test": "jest",
     "test:watch": "jest --watch",
     "build:vendor": "esbuild scripts/tanstack-entry.js --bundle --format=iife --target=es2019 --minify --outfile=public/vendor/tanstack-table.js"

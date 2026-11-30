@@ -51,7 +51,6 @@ function createApp(options = {}) {
     }
   };
   console.log('[createApp] Session middleware added');
-  }));
 
   // SPA routes only - exclude login (handled by EJS forms + auth routes)
   const SPA_ROUTES = new Set([
@@ -371,15 +370,6 @@ if (require.main === module) {
       }
     } else {
       console.warn('[BOOT] Running with in-memory mock database & session store');
-    try {
-      await db.bootstrapSchema();
-      await seedDefaults();
-      app.listen(PORT, () => {
-        console.log(`[SERVER LISTEN] Listening on http://localhost:${PORT}`);
-      });
-    } catch (err) {
-      console.error('[FATAL] Boot failed:', err.message);
-      process.exit(1);
     }
     app.listen(PORT, '0.0.0.0', () => {
       console.log(`[SERVER LISTEN] Listening on http://0.0.0.0:${PORT}`);
