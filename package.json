@@ -4,7 +4,11 @@
   "description": "",
   "main": "index.js",
   "scripts": {
+    "dev": "node index.js",
     "start": "node index.js",
+    "build": "npm run build:frontend",
+    "build:frontend": "([ -x frontend/node_modules/.bin/tsc ] || npm --prefix frontend install --include=dev) && npm --prefix frontend run build",
+    "lint": "([ -x frontend/node_modules/.bin/oxlint ] || npm --prefix frontend install --include=dev) && npm --prefix frontend run lint",
     "build": "npm --prefix frontend install && npm --prefix frontend run build",
     "test": "jest",
     "test:watch": "jest --watch",
