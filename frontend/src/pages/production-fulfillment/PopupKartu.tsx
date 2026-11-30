@@ -1,6 +1,13 @@
-import { useRef, useState } from 'react';
-import { ExternalLink, FileText, Paperclip, Plus, X } from 'lucide-react';
-import { badgeVariants } from '@/components/ui/badge';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import {
+  inisialNama,
+  sorotTeks,
+  stageBreaker,
+  teksCari,
+  warnaBreaker,
+  warnaPengirim,
+} from '@/lib/diskusi';
+import { ArrowLeft, ArrowUp, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, ExternalLink, FileText, Image as IkonGambar, MessageSquare, Paperclip, Plus, Search, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
@@ -17,7 +24,6 @@ import {
   Dialog,
   DialogContent,
   DialogDescription,
-  DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
 import {
@@ -28,8 +34,8 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { BadgeStatus } from './KartuFulfillment';
 import type {
+  BahanTerkunci,
   BarisBahan,
   BarisPenerimaan,
   BerkasBukti,
@@ -43,17 +49,21 @@ import type {
   Kedatangan,
   KedatanganKartu,
   KembalikanCutting,
+  PesanDiskusi,
   RingkasanBahan,
   RingkasanCutting,
   RingkasanTerima,
-  SiapBahan,
   StagePapan,
 } from './data-kanban';
 import {
   JENIS_BUKTI_CUTTING,
+  JENIS_BUKTI_FINANCE_VALIDATE,
   JENIS_BUKTI_INVOICE_LOGISTIC,
   JENIS_BUKTI_RECEIVE,
   JENIS_BUKTI_UPLOAD,
+  PAPAN_PRODUCTION,
+  PAPAN_WHITELABEL,
+  angka,
   barisPenerimaan,
   barisVarian,
   bahanKartu,
@@ -62,15 +72,33 @@ import {
   masukStokKedatangan,
   ringkasBahan,
   ringkasCutting,
-  ringkasTahapBukti,
   ringkasTerima,
   skuVarian,
   totalPcs,
 } from './data-kanban';
-import { FLOW_TRANSAKSI, LOKASI_TERIMA, SOLUSI, SUMBER_TERIMA, labelDari } from '@/lib/opsi';
+import {
+  FLOW_TRANSAKSI,
+  KATEGORI_VENDOR,
+  LOKASI_TERIMA,
+  SOLUSI,
+  SUMBER_TERIMA,
+  labelDari,
+} from '@/lib/opsi';
+import {
+  Stepper,
+  StepperIndicator,
+  StepperItem,
+  StepperNav,
+  StepperSeparator,
+  StepperTitle,
+  StepperTrigger,
+} from '@/components/reui/stepper';
 import { cn } from '@/lib/utils';
+import { rupiah } from '@/lib/format';
 import type { BarisShipmentRingkas, SumberPapan } from './hpp';
-import { labelStageAsal, temuanKartu, type BarisTerima } from './temuan';
+import { barisShipmentUntuk, gerbangHpp } from './hpp';
+import type { BarisTerima } from './temuan';
+import { DetailPayment, type JenisDetailPayment } from './DetailPayment';
 
 // ===== Popup detail kartu =====
 //
@@ -103,6 +131,8 @@ export type RenderSeksiHpp = (props: {
   sumber: SumberPapan;
   /** Sudah berupa isi satu kartu, bukan peta seluruh kartu. */
   bukti: Record<string, BerkasBukti[]>;
+  /** Bukti tahap akhir satu kartu — untuk kotak bukti di detail payment HPP White Label. */
+  buktiTahap?: Record<string, BerkasBukti[]>;
   terkunci: boolean;
   tujuan?: StagePapan;
   aksi?: AksiStage;
@@ -111,14 +141,26 @@ export type RenderSeksiHpp = (props: {
 export interface AksiStage {
   /** Pindahkan kartu dari Propose ke Prepare. */
   approve: (kartu: KartuPdff) => void;
-  /** Tandai satu baris bahan sudah dibeli (tahap Prepare). */
-  tandaiBahan: (kartu: KartuPdff, kunci: string, siap: boolean) => void;
+  /**
+   * Tolak usulan di Propose — kartu kembali menjadi draft supaya bisa
+   * diperbaiki, dengan breaker penanda di diskusi. Opsional seperti handler
+   * baru lainnya: pemanggil tanpa handler ini (mis. render `IsiPopup`
+   * langsung) hanya menampilkan Approve, tanpa pecah.
+   */
+  tolak?: (kartu: KartuPdff) => void;
   /** Pindahkan kartu dari Prepare ke kolom berikutnya di papan ini. */
   lanjutStage: (kartu: KartuPdff) => void;
-  /** Kunci baris bahan yang sudah ditandai siap untuk kartu ini. */
-  siapKartu: (kartu: KartuPdff) => string[];
   /** Isi pcs cutting satu varian (tahap Cutting). */
   isiCutting: (kartu: KartuPdff, kunci: string, pcs: number) => void;
+  /**
+   * Kunci / lepas kunci satu baris bahan di Prepare (tahap Prepare).
+   *
+   * Centang berarti stok baris itu DIAMANKAN buat kartu ini — dan checklist
+   * ini JADI SYARAT Lanjut ke Cutting (fany 2026-11-10): semua baris harus
+   * dikunci dulu baru tombolnya kebuka. `false` berarti centangnya dilepas,
+   * dan kuncinya dihapus dari store (bukan diisi `false`).
+   */
+  ubahKunciBahan: (kartu: KartuPdff, kunci: string, terkunci: boolean) => void;
   /**
    * Tambah satu berkas bukti cutting (tahap Cutting).
    *
@@ -162,11 +204,11 @@ export interface AksiStage {
    * kolom mana yang boleh diubah adalah `terkunci` di layar, bukan jumlah
    * handler.
    *
-   * `nilai` sengaja bertipe `string | number | undefined` — `undefined` berarti
-   * kolomnya DIKOSONGKAN, bukan diabaikan. Tanpa itu, kotak angka yang dihapus
-   * isinya tidak bisa kembali kosong.
+   * `nilai` sengaja bertipe nilai kolom mana pun di `DataTahapAkhir` —
+   * `undefined` berarti kolomnya DIKOSONGKAN, bukan diabaikan. Tanpa itu,
+   * kotak angka yang dihapus isinya tidak bisa kembali kosong.
    */
-  ubahTahap: (kartu: KartuPdff, kolom: keyof DataTahapAkhir, nilai: string | number | undefined) => void;
+  ubahTahap: (kartu: KartuPdff, kolom: keyof DataTahapAkhir, nilai: DataTahapAkhir[keyof DataTahapAkhir]) => void;
   /**
    * Tambah satu berkas bukti salah satu dari tiga tahap akhir.
    *
@@ -217,15 +259,32 @@ export interface AksiStage {
    * `tertutup` — riwayatnya terlihat, bukan hilang.
    */
   tutupTemuan: (kartu: KartuPdff, id: string) => void;
-}
-
-function Sel({ label, nilai }: { label: string; nilai?: string }) {
-  return (
-    <div className="min-w-0">
-      <div className="text-[11px] text-muted-foreground">{label}</div>
-      <div className="truncate text-sm font-medium">{nilai || '—'}</div>
-    </div>
-  );
+  /**
+   * Lima handler baru untuk tampilan detail 3 panel — semuanya OPSIONAL
+   * dengan sengaja: pemanggil lama yang merakit `AksiStage` tanpa mereka
+   * (mis. render `IsiPopup` langsung) tidak boleh pecah hanya karena popup
+   * punya tombol baru. Di tempat pemakaian, semuanya dipanggil lewat
+   * `aksi?.x?.(...)`, dan tombol yang handlernya tidak ada tidak dirender.
+   */
+  /** Ganti vendor kartu draft beserta kategorinya (kategori ikut dari peta). */
+  ubahVendor?: (kartu: KartuPdff, namaVendor: string, kategoriVendor: string) => void;
+  /** Ganti plan qty satu baris variasi kartu draft (kunci dari `barisVarian`). */
+  ubahPlanQty?: (kartu: KartuPdff, kunci: string, qty: number) => void;
+  /** Tandai kartu draft (`true`) atau kunci kartu (`false`). */
+  simpanDraft?: (kartu: KartuPdff, draft: boolean) => void;
+  /** Tambah satu pesan ke diskusi kartu ini. */
+  kirimDiskusi?: (kartu: KartuPdff, teks: string) => void;
+  /**
+   * Ubah ongkos jahit per pcs kartu ini (tahap HPP & Price, fany 2026-11-10).
+   *
+   * Ongkos jahit beda-beda per model, jadi tidak bisa satu angka global.
+   * `undefined` berarti DIKOSONGKAN — dan `0` diperlakukan sama: CMT Rp0
+   * berarti "belum diisi", bukan "gratis" (keputusan owner 2026-09-25:
+   * "tidak mungkin hpp produksi tidak punya ongkos jahit"), jadi kartu
+   * tetap macet di HPP sampai angkanya terisi. HPP-nya sendiri tetap
+   * dihitung di dalam app, bukan diisi bebas.
+   */
+  ubahOngkosJahit?: (kartu: KartuPdff, perPcs: number | undefined) => void;
 }
 
 /**
@@ -239,11 +298,11 @@ function Sel({ label, nilai }: { label: string; nilai?: string }) {
  */
 const NONE_TAHAP = 'none';
 
-function JudulSeksi({ judul, keterangan }: { judul: string; keterangan: string }) {
+function JudulSeksi({ judul, kanan }: { judul: string; kanan?: React.ReactNode }) {
   return (
-    <div>
+    <div className="flex items-center justify-between gap-3">
       <h3 className="text-sm font-semibold">{judul}</h3>
-      <p className="text-xs text-muted-foreground">{keterangan}</p>
+      {kanan}
     </div>
   );
 }
@@ -270,10 +329,9 @@ export default function PopupKartu({
   kartu,
   stage,
   stageBerikutnya,
-  adaPrepare = true,
   sumber,
-  siapBahan,
   cuttingPcs,
+  bahanTerkunci,
   buktiHpp,
   buktiTahap,
   buktiReceive,
@@ -288,13 +346,15 @@ export default function PopupKartu({
   barisHpp = [],
   aksi,
   onTutup,
+  daftarVendor,
+  petaVendor,
+  namaPengirim,
+  geserMasuk,
 }: {
   kartu: KartuPdff | null;
   stage: StagePapan | undefined;
   /** Stage setelah yang sekarang — menentukan label tombol lanjut di Prepare. */
   stageBerikutnya: StagePapan | undefined;
-  /** Papan ini punya kolom Prepare? Papan White Label tidak punya. */
-  adaPrepare?: boolean;
   /**
    * Papan tempat kartu ini dibuka. Dipakai untuk menyebut asal usulnya di
    * bawah judul: kartu White Label yang popupnya berbunyi "Production
@@ -302,8 +362,9 @@ export default function PopupKartu({
    * — dan popup inilah yang paling banyak dibaca saat presentasi.
    */
   sumber: 'production' | 'whitelabel';
-  siapBahan: SiapBahan;
   cuttingPcs: CuttingPcs;
+  /** Baris bahan yang sudah dikunci di Prepare, seluruh kartu. */
+  bahanTerkunci: BahanTerkunci;
   buktiCutting: BuktiCutting;
   /**
    * Bukti kalkulasi HPP, seluruh kartu.
@@ -330,9 +391,8 @@ export default function PopupKartu({
    * Bukti penerimaan (stage Receive), seluruh kartu.
    *
    * Store keempat, terpisah dari `buktiTahap` — id jenisnya beda
-   * (`bukti-terima`, `surat-jalan`), dan `SeksiFinanceValidate` menggabungkan
-   * tiga store lain jadi satu peta untuk menghitung temuan. Bergabung di situ
-   * membuat foto barang datang terlihat seperti bukti Invoice Logistic.
+   * (`bukti-terima`, `surat-jalan`). Bergabung di situ membuat foto barang
+   * datang terlihat seperti bukti Invoice Logistic.
    */
   buktiReceive: BuktiReceive;
   /** Kedatangan barang per kartu — seluruh kartu, bukan satu kartu. */
@@ -361,27 +421,86 @@ export default function PopupKartu({
   barisHpp?: readonly BarisShipmentRingkas[];
   aksi: AksiStage;
   onTutup: () => void;
+  /**
+   * Nama vendor yang sudah ada di kartu-kartu papan, ditambah "Livou" —
+   * sumber opsi dropdown Vendor di panel kiri. Kosong = hanya vendor kartu
+   * ini dan "Livou" yang ditawarkan.
+   */
+  daftarVendor?: string[];
+  /** Pasangan vendor → kategori yang sudah ada di data kartu. */
+  petaVendor?: Record<string, string>;
+  /**
+   * Nama akun yang login (dari GET /api/me di papan), untuk pengirim pesan
+   * diskusi. Kosong = 'Kamu', seperti semula.
+   */
+  namaPengirim?: string;
+  /**
+   * Morph Geser: saat true, dialog ini masuk dari kanan (bukan fade+zoom
+   * bawaan). Dipakai HANYA saat kartu dibuka lewat Create dari picker
+   * "Tambah Produksi" — pembukaan normal (klik kartu) memakai animasi
+   * bawaan. Animasinya dipasang lewat inline `style` supaya menang
+   * deterministik atas class bawaan, lalu dilepas 300ms setelah masuk:
+   * kalau dibiarkan menempel, animasi penutupan bawaan ikut tertimpa dan
+   * dialog menutup mendadak tanpa fade.
+   */
+  geserMasuk?: boolean;
 }) {
+  // Hook WAJIB di atas early return: komponen ini mengembalikan null saat
+  // tidak ada kartu, dan hook yang ditaruh sesudahnya melanggar aturan hooks.
+  const [chatOpen, setChatOpen] = useState(false);
+  // Pola "state dari render sebelumnya": saat flag morph berubah, reset
+  // penanda selesai SELAMA render (bukan di effect) — cara yang direstui
+  // React untuk menyesuaikan state dari prop, dan tidak memicu lint
+  // set-state-in-effect. Timer di bawah hanya menandai selesai.
+  const [geserSelesai, setGeserSelesai] = useState(false);
+  const [geserMasukLalu, setGeserMasukLalu] = useState(geserMasuk);
+  if (geserMasuk !== geserMasukLalu) {
+    setGeserMasukLalu(geserMasuk);
+    setGeserSelesai(false);
+  }
+  useEffect(() => {
+    if (!geserMasuk || geserSelesai) return;
+    const t = setTimeout(() => setGeserSelesai(true), 300);
+    return () => clearTimeout(t);
+  }, [geserMasuk, geserSelesai]);
   if (!kartu) return null;
 
   return (
     <Dialog open onOpenChange={(buka) => !buka && onTutup()}>
-      <DialogContent className="h-[calc(100dvh-1rem)] max-h-[calc(100dvh-1rem)] w-[calc(100vw-1rem)] max-w-none gap-0 overflow-hidden p-0 sm:h-[calc(100dvh-2rem)] sm:max-h-[calc(100dvh-2rem)] sm:w-[calc(100vw-2rem)] sm:max-w-none">
-        <DialogHeader className="shrink-0 border-b px-4 py-3 sm:px-6 sm:py-4">
-          <DialogTitle className="text-base">
-            {stage ? `${stage.label} Fulfillment` : 'Production Fulfillment'}
-          </DialogTitle>
-          <DialogDescription className="font-mono text-xs">
-            {labelSumber(sumber)} • {kartu.workcode}
-          </DialogDescription>
-        </DialogHeader>
+      <DialogContent
+        showCloseButton={false}
+        className="flex h-[calc(100dvh-1rem)] max-h-[calc(100dvh-1rem)] w-[calc(100vw-1rem)] max-w-none flex-col gap-0 overflow-hidden bg-transparent p-0 ring-0 sm:h-[calc(100dvh-2rem)] sm:max-h-[calc(100dvh-2rem)] sm:w-[calc(100vw-2rem)] sm:max-w-none"
+        style={
+          geserMasuk && !geserSelesai
+            ? { animation: 'geser-masuk 280ms cubic-bezier(0.22,1,0.36,1)' }
+            : undefined
+        }
+      >
+        {/*
+          Header DIHAPUS (fany 2026-10-30): tombol Discussion pindah ke
+          panel tengah (kanan judul "Color & Size Plan"), dan semua panel
+          naik ke atas dialog — tidak ada lagi baris header, tidak ada
+          ruang kosong di atas panel tengah. Panel kiri tetap di atas
+          (tetap "naik" seperti sebelumnya, sekarang tanpa -mt karena tidak
+          ada lagi header yang harus dilompati). Judul + deskripsi tetap ada
+          tapi sr-only (syarat a11y Radix).
+        */}
+        <DialogTitle className="sr-only">{kartu.workcode}</DialogTitle>
+        {/*
+          Deskripsi hanya untuk pembaca layar: trail stage di bawah ini
+          dirender sebagai Stepper (nav + tombol), dan menaruhnya di
+          dalam <p> DialogDescription akan menghasilkan HTML tidak sah
+          (div di dalam p). Teksnya tetap memuat info yang sama.
+        */}
+        <DialogDescription className="sr-only">
+          {labelSumber(sumber)} • {kartu.workcode} • Stage {stage?.label ?? ''}
+        </DialogDescription>
         <IsiPopup
           kartu={kartu}
           stage={stage}
           stageBerikutnya={stageBerikutnya}
-          adaPrepare={adaPrepare}
-          siapBahan={siapBahan}
           cuttingPcs={cuttingPcs}
+          bahanTerkunci={bahanTerkunci}
           buktiCutting={buktiCutting}
           buktiHpp={buktiHpp}
           buktiTahap={buktiTahap}
@@ -404,9 +523,290 @@ export default function PopupKartu({
           terima={terima}
           barisHpp={barisHpp}
           aksi={aksi}
+          daftarVendor={daftarVendor}
+          petaVendor={petaVendor}
+          chatOpen={chatOpen}
+          onToggleChat={() => setChatOpen((v) => !v)}
+          namaPengirim={namaPengirim}
+          onTutup={onTutup}
         />
+        {/*
+          X pojok kanan atas GANDA (fany 2026-10-30): tombol tutup bawaan
+          dialog dimatikan (showCloseButton={false}) dan diganti tombol ini
+          — kalau panel Discussion lagi dibuka, X menutup panel dulu
+          (tombol Discussion-nya ketutup panel, jadi panel butuh X
+          sendiri); kalau panel sudah ketutup, X menutup popup. z-20 supaya
+          di atas stepper (sticky z-10) saat menimpa ujung kanan panel
+          tengah. Posisi top-4 right-4 (16px, fany 2026-10-30): sejajar
+          tengah baris stepper/judul dan lepas dari sudut membulat panel —
+          di top-2 right-2 X-nya nempel sudut dan kelihatan mengambang.
+        */}
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          className="absolute top-4 right-4 z-20"
+          aria-label={chatOpen ? 'Tutup diskusi' : 'Tutup popup'}
+          onClick={() => (chatOpen ? setChatOpen(false) : onTutup())}
+        >
+          <X className="size-4" />
+          <span className="sr-only">{chatOpen ? 'Tutup diskusi' : 'Tutup popup'}</span>
+        </Button>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/**
+ * Trail stage di header popup — seluruh stage papan ini, bukan cuma stage
+ * sekarang. Satu-satunya yang dipakai dari ReUI di sini adalah nav trail-nya
+ * (tanpa StepperPanel/Content): header tidak butuh panel isi per stage.
+ *
+ * Trail ini read-only: `value` dikendalikan dari stage kartu dan tidak ada
+ * `onValueChange`, jadi klik/keyboard pada step tidak memindahkan apa pun —
+ * pindah stage tetap lewat tombol Approve/Lanjut di isi popup.
+ *
+ * Ukuran DIBESARKAN (permintaan pemilik 2026-10-30): indikator size-7,
+ * label 13px. Konsekuensinya 8 step tidak lagi muat satu baris — trail
+ * dibungkus wadah geser horizontal (`overflow-x-auto`, bilah gulir
+ * disembunyikan, step tetangga mengintip dari tepi sebagai petunjuk).
+ * Step yang sedang jalan SELALU terlihat: efek di bawah menggeser wadah
+ * supaya step aktif tepat di tengah saat kartu dibuka / stage berpindah.
+ * Penggeserannya manual (`scrollLeft` dari rect), bukan `scrollIntoView`,
+ * supaya tidak ikut menggeser panel/dialog di atasnya.
+ *
+ * Stage yang sudah dilewati tampil sebagai CHECKLIST (bukan angka), dan
+ * garis penghubung dari stage yang sudah selesai tampil HITAM — sesuai
+ * contoh stepper pemilik 2026-10-26. Garis menuju stage yang belum dilewati
+ * tetap abu-abu. Keduanya memakai prop/state bawaan ReUI (indicators +
+ * data-state separator), bukan komponen baru.
+ */
+function TrailStage({
+  stageId,
+  tahapDilihat,
+  sumber,
+  diskusiBuka,
+  onPilih,
+}: {
+  /** Stage kartu saat ini — menentukan step aktif + mana yang bisa diklik. */
+  stageId: string | undefined;
+  /** Stage yang sedang dilihat di panel tengah (sama dengan stageId kalau tidak ada pilihan lain). */
+  tahapDilihat?: string;
+  sumber: 'production' | 'whitelabel';
+  /**
+   * Discussion sedang dibuka (fany 2026-10-30): panel tengah menyempit.
+   * Dipakai untuk ruang X melayang (pr-10 saat tertutup) + menengahkan
+   * ulang step saat panel dibuka/ditutup. Label step TIDAK pernah
+   * disembunyikan — yang sembunyi adalah stage akhir (6, 7, 8) yang tidak
+   * muat: mereka keluar layar dan bisa digeser masuk (koreksi fany
+   * 2026-10-30 atas sembunyi-label yang salah baca).
+   */
+  diskusiBuka?: boolean;
+  /** Klik step: pindah tampilan panel tengah ke stage itu. */
+  onPilih?: (stageId: string) => void;
+}) {
+  const stages = sumber === 'whitelabel' ? PAPAN_WHITELABEL : PAPAN_PRODUCTION;
+  const aktif = Math.max(1, stages.findIndex((s) => s.id === stageId) + 1);
+  const refWadah = useRef<HTMLDivElement>(null);
+  // Panah geser ‹ › (fany 2026-10-30): stepper HARUS bisa digeser tanpa
+  // pencet stage dulu — dari Finance Validate mau lihat Propose tinggal
+  // geser stripnya, bukan klik step (klik step = pindah tampilan stage).
+  // Panah hanya muncul kalau strip memang meluber ke arah itu; roda mouse
+  // di atas strip juga menggeser ke samping, dan swipe sentuhan sudah jalan
+  // dari overflow-x-auto bawaan.
+  const [bisaKiri, setBisaKiri] = useState(false);
+  const [bisaKanan, setBisaKanan] = useState(false);
+  useEffect(() => {
+    const wadah = refWadah.current;
+    if (!wadah) return;
+    const perbarui = () => {
+      setBisaKiri(wadah.scrollLeft > 4);
+      setBisaKanan(wadah.scrollLeft + wadah.clientWidth < wadah.scrollWidth - 4);
+    };
+    perbarui();
+    wadah.addEventListener('scroll', perbarui, { passive: true });
+    const pengamat = new ResizeObserver(perbarui);
+    pengamat.observe(wadah);
+    return () => {
+      wadah.removeEventListener('scroll', perbarui);
+      pengamat.disconnect();
+    };
+    // Lebar wadah berubah saat Discussion dibuka/ditutup (panel tengah
+    // menyempit/melebar) — panah harus dihitung ulang saat itu.
+  }, [diskusiBuka]);
+  useEffect(() => {
+    const wadah = refWadah.current;
+    if (!wadah) return;
+    const onRoda = (e: WheelEvent) => {
+      // Roda vertikal jadi geser horizontal — tapi hanya kalau strip memang
+      // bisa bergeser ke arah itu; kalau sudah mentok, roda diteruskan ke
+      // panel (jangan dibajak).
+      if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
+      const keKiri = e.deltaY < 0;
+      const bisa = keKiri
+        ? wadah.scrollLeft > 0
+        : wadah.scrollLeft + wadah.clientWidth < wadah.scrollWidth - 1;
+      if (!bisa) return;
+      e.preventDefault();
+      wadah.scrollLeft += e.deltaY;
+    };
+    // WAJIB non-passive: listener roda React tidak bisa preventDefault.
+    wadah.addEventListener('wheel', onRoda, { passive: false });
+    return () => wadah.removeEventListener('wheel', onRoda);
+  }, []);
+  const geser = (arah: 1 | -1) => {
+    const wadah = refWadah.current;
+    if (!wadah) return;
+    wadah.scrollBy({ left: arah * wadah.clientWidth * 0.8, behavior: 'smooth' });
+  };
+  // Fade di tepi strip (fany 2026-10-30, "tampilan stepper pas stagenya
+  // dipilih kepotong"): potongan di ujung dibuat memudar, bukan terpenggal
+  // mendadak — hanya di sisi yang memang masih ada konten tersembunyi.
+  const topeng =
+    bisaKiri && bisaKanan
+      ? 'linear-gradient(to right, transparent 0, black 32px, black calc(100% - 32px), transparent 100%)'
+      : bisaKiri
+        ? 'linear-gradient(to right, transparent 0, black 32px, black 100%)'
+        : bisaKanan
+          ? 'linear-gradient(to right, black 0, black calc(100% - 32px), transparent 100%)'
+          : undefined;
+  useEffect(() => {
+    const wadah = refWadah.current;
+    if (!wadah) return;
+    // Tengah-kan step yang sedang DILIHAT (kalau ada), kalau tidak step aktif.
+    const items = wadah.querySelectorAll('[data-slot="stepper-item"]');
+    const idxDilihat = stages.findIndex((s) => s.id === tahapDilihat);
+    const el =
+      (idxDilihat >= 0 ? items[idxDilihat] : null) ??
+      wadah.querySelector('[data-slot="stepper-item"][data-state="active"]');
+    if (!(el instanceof HTMLElement)) return;
+    const rWadah = wadah.getBoundingClientRect();
+    const rEl = el.getBoundingClientRect();
+    wadah.scrollLeft += rEl.left + rEl.width / 2 - (rWadah.left + rWadah.width / 2);
+  }, [stageId, tahapDilihat, stages, diskusiBuka]);
+  return (
+    <div
+      className={cn(
+        // Panah ‹ › MELAYANG di atas strip (fany 2026-11-02, "stage 8
+        // kepotong"): panah sebelumnya ikut layout (flex) — begitu panah
+        // kiri muncul, wadah menyempit, batas geser membesar, dan posisi
+        // tengah hasil centering jadi basi sehingga step terakhir
+        // terpotong di tepi + panah kanan tetap muncul. Panah melayang
+        // tidak mengubah lebar wadah, jadi centering tidak pernah basi.
+        'relative',
+        // X melayang di pojok kanan atas dialog (fany 2026-10-30): saat
+        // Discussion tertutup, X itu menimpa ujung kanan panel tengah — beri
+        // ruang 40px supaya step terakhir + panah kanan tidak ketutup X.
+        // Saat Discussion dibuka X menimpa panel Discussion, jadi ruang ini
+        // tidak perlu.
+        !diskusiBuka && 'pr-10'
+      )}
+    >
+      {bisaKiri && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          className="absolute left-0 top-1/2 z-10 -translate-y-1/2 bg-background/90 shadow-sm"
+          aria-label="Geser stepper ke kiri"
+          onClick={() => geser(-1)}
+        >
+          <ChevronLeft className="size-4" />
+        </Button>
+      )}
+      <div
+        ref={refWadah}
+        style={topeng ? { maskImage: topeng, WebkitMaskImage: topeng } : undefined}
+        className="min-w-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      >
+      <Stepper
+        value={aktif}
+        onValueChange={(v) => {
+          // Stage SESUDAH stage kartu belum dilalui — tidak bisa dilihat.
+          if (v > aktif) return;
+          const s = stages[v - 1];
+          if (s) onPilih?.(s.id);
+        }}
+        className="w-full min-w-max"
+        indicators={{ completed: <Check className="size-3" aria-hidden /> }}
+      >
+        {/*
+          Nav WAJIB `flex`, bukan `inline-flex` bawaan: inline-flex di dalam
+          div blok menyisakan ruang strut di bawahnya, stepper ketarik naik
+          ~2-3px dan tidak sejajar dengan tombol Discussion di baris header
+          yang sama (ketahuan 2026-10-27 dari screenshot fany; baris
+          headernya sudah dihapus 2026-10-30, tapi syarat flex-nya tetap).
+          Stepper FULL selebar header (fany 2026-10-30: garis penghubung
+          harus panjang sampai penuh, tanpa space kosong di atas): `w-full`
+          bikin separator flex-1 meregang mengisi sisa lebar, jadi step
+          menyebar dari ujung ke ujung. `min-w-max` menjaga fallback
+          geser di layar sempit — tanpa ini step-step terjepit memenuhi
+          wadah dan tidak bisa digeser. Separator `min-w-24 flex-1`: tidak
+          boleh kurang dari 96px, supaya saat Discussion dibuka dan panel
+          menyempit, garis yang masih terlihat tetap panjang — yang
+          menghilang justru stage akhir (6, 7, 8) yang keluar layar dan
+          bisa digeser masuk, bukan garisnya yang memendek (fany
+          2026-10-30). Lantai sempat 80px, tapi stage 6 masih ngintip
+          ("HPP" kepotong di tepi) — dinaikkan ke 96px supaya 6, 7, 8
+          sembunyi penuh. Bawaan `flex-1` saja menciut jadi ~0 di wadah
+          max-content (kontennya kosong), sehingga garis hilang.
+        */}
+        <StepperNav className="flex gap-1">
+          {stages.map((s, i) => (
+            <StepperItem
+              key={s.id}
+              step={i + 1}
+              disabled={i + 1 > aktif}
+              className="relative shrink-0"
+            >
+              <StepperTrigger
+                aria-label={s.label}
+                className={cn(
+                  'gap-1.5',
+                  // Step yang sedang dilihat (bukan stage kartu) — ALAS PIL
+                  // (fany 2026-11-02, pilih usulan 2): latar abu muda di dalam
+                  // tombol + label tebal, menggantikan cincin ring-2 yang
+                  // ke-clip atas-bawah karena nempel di tepi tombol tanpa
+                  // padding. Alasnya di DALAM tombol, jadi tidak mungkin
+                  // ke-clip oleh wadah geser atau tertimpa garis penghubung.
+                  s.id === tahapDilihat &&
+                    tahapDilihat !== stageId &&
+                    'bg-primary/10 px-2.5 py-1'
+                )}
+              >
+                <StepperIndicator className="size-7 text-xs">{i + 1}</StepperIndicator>
+                <StepperTitle
+                  className={cn(
+                    'whitespace-nowrap text-[13px]',
+                    s.id === tahapDilihat &&
+                      tahapDilihat !== stageId &&
+                      'font-semibold'
+                  )}
+                >
+                  {s.label}
+                </StepperTitle>
+              </StepperTrigger>
+              {i < stages.length - 1 && (
+                <StepperSeparator className="mx-1.5 min-w-24 flex-1 data-[state=completed]:bg-primary" />
+              )}
+            </StepperItem>
+          ))}
+        </StepperNav>
+      </Stepper>
+      </div>
+      {bisaKanan && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          className="absolute right-0 top-1/2 z-10 -translate-y-1/2 bg-background/90 shadow-sm"
+          aria-label="Geser stepper ke kanan"
+          onClick={() => geser(1)}
+        >
+          <ChevronRight className="size-4" />
+        </Button>
+      )}
+    </div>
   );
 }
 
@@ -423,10 +823,9 @@ export function IsiPopup({
   kartu,
   stage,
   stageBerikutnya,
-  adaPrepare = true,
   sumber = 'production',
-  siapBahan = {},
   cuttingPcs = {},
+  bahanTerkunci = {},
   buktiCutting = {},
   buktiHpp = {},
   buktiTahap = {},
@@ -436,10 +835,14 @@ export function IsiPopup({
   kembalikan = {},
   sudahLewat = [],
   sudahDisetujui = false,
-  temuanTertutup = [],
-  terima = [],
   barisHpp = [],
   aksi,
+  daftarVendor,
+  petaVendor,
+  chatOpen = false,
+  namaPengirim,
+  onTutup,
+  onToggleChat,
 }: {
   kartu: KartuPdff;
   stage?: StagePapan;
@@ -450,14 +853,9 @@ export function IsiPopup({
    * karena workcode pernah salah tanpa error apa pun.
    */
   sumber?: SumberPapan;
-  /**
-   * Apakah papan ini punya kolom Prepare. Papan White Label tidak punya, jadi
-   * teks yang menjanjikan pemeriksaan bahan di Prepare harus hilang di sana —
-   * bukan dibiarkan, karena popuplah yang dibaca pemilik saat presentasi.
-   */
-  adaPrepare?: boolean;
-  siapBahan?: SiapBahan;
   cuttingPcs?: CuttingPcs;
+  /** Baris bahan yang sudah dikunci di Prepare, SELURUH kartu — `IsiPopup` yang mengambil milik kartu ini, sama seperti `cuttingPcs`. */
+  bahanTerkunci?: BahanTerkunci;
   buktiCutting?: BuktiCutting;
   /** Bukti kalkulasi HPP kartu ini saja — sudah diambil `buktiHpp[kartu.id]`. */
   buktiHpp?: BuktiCutting;
@@ -522,31 +920,46 @@ export function IsiPopup({
   /**
    * Id temuan yang sudah ditutup untuk kartu ini.
    *
-   * Diberikan dari luar, BUKAN disimpan di dalam popup — sama seperti
-   * `sudahDisetujui` di atas. Yang perlu bertahan saat popup ditutup dan
-   * dibuka lagi adalah keputusan orangnya, dan itu hidup di papan.
+   * TIDAK LAGI DIBACA di sini (fany 2026-11-10: daftar temuan di Finance
+   * Validate dihapus) — dipertahankan di tipe supaya pemanggil lama tidak
+   * pecah. Yang perlu bertahan saat popup ditutup dan dibuka lagi adalah
+   * keputusan orangnya, dan itu hidup di papan.
    */
   temuanTertutup?: string[];
   /**
-   * Baris penerimaan per varian, untuk temuan "barang belum lengkap datang".
+   * Baris penerimaan per varian.
    *
-   * Kosong = belum ada datanya, bukan "semuanya lengkap" — dan itu memang
-   * keadaan hari ini: stage Receive belum punya model data. Lihat catatan
-   * jangkauan di `temuan.ts`.
+   * TIDAK LAGI DIBACA di sini (fany 2026-11-10: daftar temuan di Finance
+   * Validate dihapus) — dipertahankan di tipe supaya pemanggil lama tidak
+   * pecah. Kosong = belum ada datanya, bukan "semuanya lengkap".
    */
   terima?: BarisTerima[];
   /**
-   * Baris shipment HPP White Label, untuk penjaga "HPP di bawah biaya beli".
+   * Baris shipment HPP White Label, untuk gerbang tombol cepat di Discussion.
    *
-   * Dioper terpisah dari `renderHpp` karena temuan dihitung di sini, sedangkan
-   * tabel HPP dirender oleh pemanggil. Dua-duanya butuh baris yang sama.
+   * Dioper terpisah dari `renderHpp` karena gerbang itu butuh baris yang sama
+   * dengan tabel HPP.
    */
   barisHpp?: readonly BarisShipmentRingkas[];
   aksi?: AksiStage;
+  /**
+   * Daftar vendor + peta vendor → kategori untuk dropdown panel kiri.
+   * Diteruskan dari papan; kosong = hanya vendor kartu ini dan "Livou".
+   */
+  daftarVendor?: string[];
+  petaVendor?: Record<string, string>;
+  /** Panel diskusi kanan tampil — dikendalikan tombol Discussion di kanan judul "Color & Size Plan" di panel tengah. */
+  chatOpen?: boolean;
+  /** Buka/tutup panel diskusi — tombolnya hidup di judul seksi pertama panel tengah (bukan di header lagi). */
+  onToggleChat?: () => void;
+  /** Nama akun yang login — pengirim pesan diskusi + penanda "pesan saya". */
+  namaPengirim?: string;
+  /** Menutup dialog — dipakai tombol Draft di footer kartu draft. */
+  onTutup?: () => void;
 }) {
   const pcs = totalPcs(kartu);
   const varian = jumlahVarian(kartu);
-  const ringkas = ringkasBahan(kartu, siapBahan);
+  const ringkas = ringkasBahan(kartu, bahanTerkunci[kartu.id]);
   const ringkasCut = ringkasCutting(kartu, cuttingPcs, buktiCutting);
 
   const stageId = stage?.id;
@@ -560,40 +973,71 @@ export function IsiPopup({
   const bisaUpload = stageId === 'upload';
   const bisaFinanceValidate = stageId === 'finance-validate';
 
+  // Stage yang sedang DILIHAT di panel tengah (fany 2026-10-30: stepper masuk
+  // ke panel tengah dan bisa diklik — panel tengah menampilkan tampilan stage
+  // itu "saat itu"). Default = stage kartu; kembali ke stage kartu setiap
+  // kartu pindah stage. `bisaX` di atas tetap mengikuti stage KARTU (gerbang
+  // tombol cepat Discussion + footer tidak boleh ikut pindah); `lihatX` di
+  // bawah yang mengikuti stage DILIHAT (isi panel tengah).
+  // Pilihan disimpan bersama stage kartu saat dipilih — kalau kartu sudah
+  // pindah stage, pilihan lama hangus dan tampilan kembali ke stage kartu
+  // (tanpa effect reset, supaya tidak ada setState-in-effect).
+  const [pilihanLihat, setPilihanLihat] = useState<{
+    dari: string | undefined;
+    ke: string;
+  } | null>(null);
+  const idDilihat =
+    pilihanLihat !== null && pilihanLihat.dari === stageId ? pilihanLihat.ke : stageId;
+  const lihatLama = idDilihat !== stageId;
+  const lihatApprove = idDilihat === 'propose';
+  const lihatPrepare = idDilihat === 'prepare';
+  const lihatCutting = idDilihat === 'cutting';
+  const lihatReceive = idDilihat === 'receive';
+  const lihatHpp = idDilihat === 'hpp-price';
+  const lihatInvoiceLogistic = idDilihat === 'invoice-logistic';
+  const lihatInvoiceProduct = idDilihat === 'invoice-product';
+  const lihatUpload = idDilihat === 'upload';
+  const lihatFinanceValidate = idDilihat === 'finance-validate';
+  // Melihat stage LAMA = baca saja: semua aksi dimatikan di sumbernya (shim
+  // di bawah ikut memakai ini) supaya tidak ada yang bisa memajukan kartu
+  // dari tampilan stage lama — `lanjutStage` selalu maju dari stage kartu,
+  // bukan dari stage yang sedang dilihat.
+  const aksiLihat = lihatLama ? undefined : aksi;
+
   // `KotakBukti` membaca `aksi.tambahBukti` / `aksi.hapusBukti`. `AksiStage`
   // punya sepasang handler itu, tapi keduanya menunjuk store Cutting — kalau
   // diteruskan apa adanya, bukti kalkulasi HPP akan tersimpan di store yang
   // dibaca `ringkasCutting` sebagai syarat keluar dari Cutting. Shim ini
   // meneruskan `lanjutStage` apa adanya dan menukar sisanya ke store HPP.
-  const aksiHpp: AksiStage | undefined = aksi && {
-    ...aksi,
-    tambahBukti: aksi.tambahBuktiHpp,
-    hapusBukti: aksi.hapusBuktiHpp,
+  const aksiHpp: AksiStage | undefined = aksiLihat && {
+    ...aksiLihat,
+    tambahBukti: aksiLihat.tambahBuktiHpp,
+    hapusBukti: aksiLihat.hapusBuktiHpp,
   };
 
   // Shim yang sama untuk tiga tahap akhir. Ketiganya berbagi SATU store
   // (`buktiTahap`), karena id jenis buktinya sudah berbeda per tahap — jadi
   // tidak ada risiko satu berkas terhitung dua kali, dan tiga store terpisah
   // hanya menambah tiga jalur yang harus dijaga bentuknya sama.
-  const aksiTahap: AksiStage | undefined = aksi && {
-    ...aksi,
-    tambahBukti: aksi.tambahBuktiTahap,
-    hapusBukti: aksi.hapusBuktiTahap,
+  const aksiTahap: AksiStage | undefined = aksiLihat && {
+    ...aksiLihat,
+    tambahBukti: aksiLihat.tambahBuktiTahap,
+    hapusBukti: aksiLihat.hapusBuktiTahap,
   };
 
   // Shim ketiga untuk stage Receive. Store buktinya sendiri lagi, dan
   // `lanjutStage` tetap diteruskan apa adanya — yang menentukan ke mana kartu
   // pindah adalah urutan kolom papan, bukan stage yang sedang dirender.
-  const aksiReceive: AksiStage | undefined = aksi && {
-    ...aksi,
-    tambahBukti: aksi.tambahBuktiReceive,
-    hapusBukti: aksi.hapusBuktiReceive,
+  const aksiReceive: AksiStage | undefined = aksiLihat && {
+    ...aksiLihat,
+    tambahBukti: aksiLihat.tambahBuktiReceive,
+    hapusBukti: aksiLihat.hapusBuktiReceive,
   };
 
   // Terkunci HANYA di stage Cutting, dan hanya kalau pernah disetujui. Di
   // stage lain input pcs memang tidak tampil sebagai input, jadi mengunci
   // semuanya tidak akan terlihat.
-  const terkunci = bisaCutting && sudahDisetujui;
+  const terkunci = lihatCutting && sudahDisetujui;
 
   /**
    * Apakah kartu sudah melewati salah satu dari tiga tahap akhir.
@@ -607,40 +1051,228 @@ export function IsiPopup({
    */
   const tahapLewat = (id: string) => sudahLewat.includes(id);
 
+  // Tiga tahap akhir menyembunyikan tombol Lanjutnya saat sudah lewat
+  // (aturan yang sama dengan tombol di seksinya dulu): di tampilan sekarang
+  // `tahapLewat` selalu false untuk stage kartu, tapi penjaga ini menjaga
+  // perilaku footer kalau suatu saat seksi itu dirender sambil kartunya
+  // sudah lewat.
+  const footerTerkunci =
+    (lihatInvoiceLogistic && tahapLewat('invoice-logistic')) ||
+    (lihatInvoiceProduct && tahapLewat('invoice-product')) ||
+    (lihatUpload && tahapLewat('upload'));
+
+  // Gerbang tombol cepat di Discussion: SAMA dengan gerbang tombol Lanjut di
+  // section tiap stage — helper yang sama, input yang sama — supaya tidak ada
+  // dua aturan "boleh lanjut" yang bisa berbeda diam-diam. Di Propose tidak
+  // dipakai (di sana tombol cepatnya Approve/Reject, bukan Lanjut).
+  const tahapAkhir = kartu.tahapAkhir ?? {};
+  const buktiTahapKartu = buktiTahap[kartu.id] ?? {};
+  let bolehLanjutChat = false;
+  if (bisaPrepare) {
+    bolehLanjutChat = ringkas.lengkap;
+  } else if (bisaCutting) {
+    bolehLanjutChat = ringkasCut.lengkap;
+  } else if (bisaReceive) {
+    // Sama seperti gerbang Lanjut di SeksiReceive: hanya receipt yang sudah
+    // TERSIMPAN yang dihitung (fany 2026-11-06). `ringkasTerima` hanya
+    // menghitung receipt final.
+    const ringkasTerimaKartu = ringkasTerima(kartu, kedatangan[kartu.id] ?? []);
+    const lengkapTerima = ringkasTerimaKartu.sisa === 0;
+    const adaSolusiTerima =
+      (tahapAkhir.solution ?? '') !== '' && (tahapAkhir.logSolution ?? '').trim() !== '';
+    bolehLanjutChat = lengkapTerima || adaSolusiTerima;
+  } else if (bisaInvoiceLogistic) {
+    bolehLanjutChat =
+      kurangTahap(JENIS_BUKTI_INVOICE_LOGISTIC, buktiTahapKartu, [
+        { nama: 'Kode shipment', terisi: (tahapAkhir.kodeShipmentLivou ?? '').trim() !== '' },
+        {
+          nama: 'Tanggal invoice logistic',
+          terisi: (tahapAkhir.dateInvoiceLogistic ?? '') !== '',
+        },
+        // Total payment logistic wajib buat Lanjut (fany 2026-11-10), sama
+        // seperti total payment di Invoice Product.
+        { nama: 'Total payment', terisi: tahapAkhir.totalPaymentLogistic !== undefined },
+      ]).length === 0;
+  } else if (bisaInvoiceProduct) {
+    const flowChat = tahapAkhir.flowTransaction ?? '';
+    bolehLanjutChat =
+      kurangTahap(jenisBuktiTahap('invoice-product', flowChat), buktiTahapKartu, [
+        {
+          nama: 'Tanggal invoice product',
+          terisi: (tahapAkhir.dateInvoiceProduct ?? '') !== '',
+        },
+        { nama: 'Flow transaksi', terisi: flowChat !== '' },
+        { nama: 'Total payment', terisi: tahapAkhir.totalPaymentProduct !== undefined },
+        {
+          nama: 'Tanggal payment',
+          terisi: (tahapAkhir.datePaymentProduct ?? '') !== '',
+        },
+      ]).length === 0;
+  } else if (bisaUpload) {
+    bolehLanjutChat =
+      kurangTahap(JENIS_BUKTI_UPLOAD, buktiTahapKartu, [
+        { nama: 'Jumlah upload POS', terisi: tahapAkhir.jumlahUploadPos !== undefined },
+      ]).length === 0;
+  } else if (bisaHpp) {
+    const { baris: shipmentChat, produkAmbigu: ambiguChat } =
+      sumber === 'whitelabel'
+        ? barisShipmentUntuk(kartu, barisHpp)
+        : { baris: null, produkAmbigu: null };
+    const gerbangChat = gerbangHpp(
+      kartu,
+      sumber,
+      kartu.detail.ongkosJahit,
+      shipmentChat ?? undefined
+    );
+    bolehLanjutChat = gerbangChat.bolehLanjut && ambiguChat === null;
+  } else if (bisaFinanceValidate) {
+    // (fany 2026-11-10): tidak ada lagi cek temuan — kartu tidak bisa sampai
+    // ke sini tanpa menyelesaikan stage sebelumnya. Yang menahan kartu hanya
+    // SS mutasi rekening yang belum diunggah.
+    bolehLanjutChat =
+      (buktiTahapKartu[JENIS_BUKTI_FINANCE_VALIDATE[0].id]?.length ?? 0) > 0;
+  }
+  const labelLanjutChat =
+    stageBerikutnya != null
+      ? `Lanjut ke ${stageBerikutnya.label}`
+      : stageId === 'finance-validate'
+        ? 'Selesaikan validasi'
+        : undefined;
+
+  /**
+   * Kartu draft HANYA bisa diedit di Propose. Di stage lain, atau setelah
+   * disimpan, panel kiri dan plan qty-nya tampil sebagai teks biasa.
+   */
+  const bisaEdit = stageId === 'propose' && kartu.draft === true;
+
   return (
-    <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-4 py-4 sm:px-6 sm:py-5">
-      <SeksiIdentitas kartu={kartu} />
+    // Tiga panel TERPISAH (permintaan pemilik 2026-10-30, meniru tiga kartu
+    // Creator Space): TIDAK lagi resizable — tiap panel adalah kartu sendiri
+    // dengan celah di antaranya, tanpa gagang seret. Lebarnya proporsi tetap
+    // (kiri 17%, Discussion 25% saat dibuka, tengah mengisi sisanya); tiap
+    // panel scroll sendiri. Panel Discussion hanya ada saat chatOpen.
+    // Tanpa jarak atas (fany 2026-10-30): panel nempel langsung di bawah
+    // header — `pt-0`, sisi + bawah tetap ada. Latar dialog TRANSPARAN
+    // (fany 2026-10-30, revisi atas putih solid): papan di belakangnya
+    // terlihat di celah antar panel; panel sendiri tetap putih solid.
+    // Panel NAIK KE ATAS (fany 2026-10-30): baris header DIHAPUS — tombol
+    // Discussion pindah ke panel tengah — jadi ketiga panel mulai di atas
+    // dialog, sejajar satu sama lain, tanpa ruang kosong di atas panel
+    // tengah. Panel kiri tetap di atas ("tetap naik"), sekarang tanpa -mt.
+    // Panel TANPA BORDER (fany 2026-10-30, meniru Creator Space): ring
+    // dihapus dari ketiga panel — pemisahnya celah antar panel + kontras
+    // putih panel atas papan yang redup di belakangnya, bukan garis.
+    <div className="flex min-h-0 flex-1 gap-3 px-3 pb-3 pt-0 sm:gap-4 sm:px-4 sm:pb-4 sm:pt-0">
+      <section className="scroll-rapi min-h-0 w-[17%] shrink-0 overflow-y-auto rounded-xl bg-background px-4 py-4 sm:px-6 sm:py-5">
+          <PanelProduk
+            kartu={kartu}
+            bisaEdit={bisaEdit}
+            sumber={sumber}
+            daftarVendor={daftarVendor}
+            petaVendor={petaVendor}
+            aksi={aksi}
+          />
+      </section>
+      <section className="scroll-rapi flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto rounded-xl bg-background px-4 py-4 sm:px-6 sm:py-5">
+          {/*
+            Stepper PINDAH ke sini dari header (fany 2026-10-30): menempel di
+            atas panel tengah (sticky) dan BISA DIKLIK — klik step menampilkan
+            stage itu di panel ini. Step sesudah stage kartu dimatikan di
+            TrailStage. Klik stage kartu sendiri kembali ke tampilan saat ini.
+            `-top-4 sm:-top-5` (fany 2026-11-02, angka ngintip di atas strip):
+            panel punya padding atas (py-4 / sm:py-5) dan sticky top-0 nempel
+            di tepi kotak konten — jadi ada celah setinggi padding itu di atas
+            strip yang dilewati konten pas di-scroll (angka ringkasan Receive
+            kelihatan kepotong di CSC-BLS-05). Offset negatif menarik strip
+            naik menutup celah sampai tepi atas panel; posisi stepper saat
+            belum di-scroll tidak berubah.
+          */}
+          <div className="sticky -top-4 z-10 shrink-0 bg-background pb-4 sm:-top-5">
+            <TrailStage
+              stageId={stage?.id}
+              tahapDilihat={idDilihat}
+              sumber={sumber}
+              diskusiBuka={chatOpen}
+              onPilih={(id) =>
+                setPilihanLihat(id === stageId ? null : { dari: stageId, ke: id })
+              }
+            />
+          </div>
+          <div
+            className={cn(
+              'shrink-0 space-y-6',
+              // Melihat stage lama = baca saja: seluruh isi panel tengah tidak
+              // menerima klik (aksi juga sudah dimatikan di `aksiLihat`).
+              lihatLama && 'pointer-events-none'
+            )}
+            aria-disabled={lihatLama || undefined}
+          >
       <SeksiWarnaUkuran
         kartu={kartu}
         pcs={pcs}
         varian={varian}
-        adaTabelBahan={bisaApprove || bisaPrepare}
-        modeCutting={bisaCutting}
+        modeCutting={lihatCutting}
         cuttingPcs={cuttingPcs[kartu.id] ?? {}}
         terkunci={terkunci}
-        aksi={aksi}
+        bisaEditPlan={bisaEdit}
+        kananJudul={
+          // Tombol Discussion di kanan judul seksi pertama (fany
+          // 2026-10-30) — hanya saat panel tertutup; saat terbuka tombolnya
+          // hilang dan panel ditutup lewat X pojok kanan atas. `pointer-
+          // events-auto`: tombol tetap bisa diklik saat melihat stage lama
+          // (isi panel tengah pointer-events-none) — membuka diskusi bukan
+          // aksi stage, dan tombol cepat di dalamnya sudah digerbang stage
+          // kartu sendiri.
+          !chatOpen && onToggleChat ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="pointer-events-auto shrink-0"
+              aria-label="Buka diskusi kartu"
+              onClick={onToggleChat}
+            >
+              <MessageSquare className="size-4" />
+              Discussion
+            </Button>
+          ) : undefined
+        }
+        modeAktual={
+          lihatReceive ||
+          lihatInvoiceLogistic ||
+          lihatInvoiceProduct ||
+          lihatHpp ||
+          lihatUpload ||
+          lihatFinanceValidate
+        }
+        aksi={aksiLihat}
       />
 
-      {bisaApprove && (
-        <SeksiPropose kartu={kartu} tujuan={stageBerikutnya} adaPrepare={adaPrepare} aksi={aksi} />
-      )}
-      {bisaPrepare && (
+      {/*
+        Propose TIDAK punya seksi sendiri di kolom tengah: BOM tidak
+        ditampilkan di Propose di papan mana pun (permintaan pemilik
+        2026-10-26; BOM hanya hidup di Prepare, karena barang white label
+        dibeli utuh dari vendor), dan tombol Draft/Simpan/Approve/Reject
+        menempel di bawah panel tengah (FooterApproval di ujung kolom scroll,
+        mt-auto) sejak 2026-10-27. Bagian vendor + plan di atas sudah cukup
+        sebagai isi Propose.
+      */}
+      {lihatPrepare && (
         <SeksiPrepare
           kartu={kartu}
-          pcs={pcs}
           ringkas={ringkas}
+          kunciBaris={bahanTerkunci[kartu.id] ?? {}}
           tujuan={stageBerikutnya}
-          aksi={aksi}
+          aksi={aksiLihat}
         />
       )}
-      {bisaCutting && (
+      {lihatCutting && (
         <SeksiCutting
           kartu={kartu}
           ringkas={ringkasCut}
-          tujuan={stageBerikutnya}
           bukti={buktiCutting[kartu.id] ?? {}}
           terkunci={terkunci}
-          aksi={aksi}
+          aksi={aksiLihat}
         />
       )}
 
@@ -666,11 +1298,11 @@ export function IsiPopup({
           kartu={kartu}
           ringkas={ringkasCut}
           kembalikan={kembalikan[kartu.id] ?? []}
-          aksi={aksi}
+          aksi={aksiLihat}
         />
       )}
 
-      {bisaReceive && (
+      {lihatReceive && (
         <SeksiReceive
           kartu={kartu}
           sumber={sumber}
@@ -683,11 +1315,12 @@ export function IsiPopup({
         />
       )}
 
-      {bisaHpp &&
+      {lihatHpp &&
         renderHpp?.({
           kartu,
           sumber,
           bukti: buktiHpp[kartu.id] ?? {},
+          buktiTahap: buktiTahapKartu,
           terkunci: sudahDisetujui,
           tujuan: stageBerikutnya,
           aksi: aksiHpp,
@@ -696,7 +1329,7 @@ export function IsiPopup({
       {/* Tiga cabang tiket 5. Ditambahkan, bukan menggantikan cabang di atas —
           stage yang sudah punya alur tidak boleh berubah isinya karena ada
           stage baru yang menyusul. */}
-      {bisaInvoiceLogistic && (
+      {lihatInvoiceLogistic && (
         <SeksiInvoiceLogistic
           kartu={kartu}
           bukti={buktiTahap[kartu.id] ?? {}}
@@ -705,7 +1338,7 @@ export function IsiPopup({
           aksi={aksiTahap}
         />
       )}
-      {bisaInvoiceProduct && (
+      {lihatInvoiceProduct && (
         <SeksiInvoiceProduct
           kartu={kartu}
           bukti={buktiTahap[kartu.id] ?? {}}
@@ -714,7 +1347,7 @@ export function IsiPopup({
           aksi={aksiTahap}
         />
       )}
-      {bisaUpload && (
+      {lihatUpload && (
         <SeksiUpload
           kartu={kartu}
           bukti={buktiTahap[kartu.id] ?? {}}
@@ -723,35 +1356,101 @@ export function IsiPopup({
           aksi={aksiTahap}
         />
       )}
-      {bisaFinanceValidate && (
+      {lihatFinanceValidate && (
         <SeksiFinanceValidate
           kartu={kartu}
           sumber={sumber}
-          // Tiga store bukti digabung di sini, sekali. Yang menjaga tidak ada
-          // berkas terhitung dua kali adalah id jenisnya yang sudah berbeda
-          // antar tahap — bukan pemisahan store di layar ini.
-          bukti={{
-            ...(buktiCutting[kartu.id] ?? {}),
-            ...(buktiHpp[kartu.id] ?? {}),
-            ...(buktiTahap[kartu.id] ?? {}),
-          }}
-          tertutup={temuanTertutup}
-          terima={terima}
-          barisHpp={barisHpp}
-          tujuan={stageBerikutnya}
-          aksi={aksi}
+          // SS mutasi disimpan di store tahap akhir (`buktiTahap`), sama
+          // seperti bukti tiga tahap akhir — id jenisnya beda, jadi tidak
+          // ada yang tertukar. `aksiTahap` menukar tambah/hapus bukti ke
+          // store itu, bukan ke store Cutting.
+          bukti={buktiTahap[kartu.id] ?? {}}
+          terkunci={tahapLewat('finance-validate')}
+          aksi={aksiTahap}
         />
       )}
 
-      {!bisaApprove &&
-        !bisaPrepare &&
-        !bisaCutting &&
-        !bisaReceive &&
-        !bisaInvoiceLogistic &&
-        !bisaInvoiceProduct &&
-        !bisaUpload &&
-        !bisaFinanceValidate &&
-        (!bisaHpp || !renderHpp) && <SeksiBelumAda stage={stage} />}
+      {!lihatApprove &&
+        !lihatPrepare &&
+        !lihatCutting &&
+        !lihatReceive &&
+        !lihatInvoiceLogistic &&
+        !lihatInvoiceProduct &&
+        !lihatUpload &&
+        !lihatFinanceValidate &&
+        (!lihatHpp || !renderHpp) && <SeksiBelumAda />}
+          </div>
+          {bisaApprove && !lihatLama && (
+            <div className="mt-auto shrink-0 pt-6">
+              <FooterApproval kartu={kartu} tujuan={stageBerikutnya} aksi={aksi} onTutup={onTutup} />
+            </div>
+          )}
+          {/*
+            Footer Cutting: HANYA tombol Lanjut, menempel di bawah panel
+            (mt-auto, seperti FooterApproval di Propose). Progresnya tetap
+            di SeksiCutting. Saat terkunci, tombol DIHILANGKAN, bukan
+            dimatikan — data sudah tercatat dan kartu sudah ada di stage
+            berikutnya, jadi tombol yang masih ada hanya menjalankan
+            perpindahan yang sama untuk kedua kalinya.
+          */}
+          {bisaCutting && !lihatLama && !terkunci && labelLanjutChat && (
+            <div className="mt-auto shrink-0 pt-6">
+              <div className="flex justify-end">
+                <Button disabled={!ringkasCut.lengkap} onClick={() => aksi?.lanjutStage(kartu)}>
+                  {labelLanjutChat}
+                </Button>
+              </div>
+            </div>
+          )}
+          {/*
+            Footer Lanjut: SATU tombol untuk semua stage selain Propose dan
+            Cutting (fany 2026-11-10, "bikin di pojok kanan bawah jangan
+            ngambang"): tombol menempel di bawah panel tengah (mt-auto,
+            seperti FooterApproval di Propose dan footer Cutting di atas),
+            bukan di ujung isi seksi — di seksi yang pendek (Invoice Product,
+            Upload) tombolnya tidak lagi mengambang di tengah panel. Tombol
+            cepat di Discussion memakai gerbang yang sama, jadi tidak ada dua
+            aturan "boleh lanjut" yang bisa berbeda diam-diam. Di tampilan
+            riwayat tombol DIHILANGKAN (fany 2026-11-04): `lihatLama`
+            mematikan `aksiLihat`, dan footer ini ikut syarat yang sama.
+          */}
+          {!lihatLama &&
+            labelLanjutChat &&
+            !footerTerkunci &&
+            (bisaPrepare ||
+              bisaReceive ||
+              (bisaHpp && renderHpp) ||
+              bisaInvoiceLogistic ||
+              bisaInvoiceProduct ||
+              bisaUpload ||
+              bisaFinanceValidate) && (
+              <div className="mt-auto shrink-0 pt-6">
+                <div className="flex justify-end">
+                  <Button
+                    disabled={!bolehLanjutChat}
+                    onClick={() => aksi?.lanjutStage(kartu)}
+                  >
+                    {labelLanjutChat}
+                  </Button>
+                </div>
+              </div>
+            )}
+      </section>
+      {chatOpen && (
+        <section className="flex min-h-0 w-[25%] shrink-0 flex-col overflow-hidden rounded-xl bg-background px-4 py-4 duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] animate-in fade-in slide-in-from-right-2 sm:px-6 sm:py-5">
+            <SeksiDiskusi
+              kartu={kartu}
+              aksi={aksi}
+              namaPengirim={namaPengirim}
+              bisaApprove={bisaApprove}
+              bolehLanjut={bolehLanjutChat}
+              // Tombol cepat Lanjut DIHILANGKAN saat melihat stage lama (fany
+              // 2026-11-04): sama seperti tombol Lanjut di seksi tiap stage,
+              // tampilan riwayat itu baca-saja.
+              labelLanjut={lihatLama ? undefined : labelLanjutChat}
+            />
+      </section>
+      )}
     </div>
   );
 }
@@ -763,29 +1462,149 @@ export function IsiPopup({
 // menyatakan hal itu di layar: stage ini sudah punya alur, tapi pemanggilnya
 // belum menyambungkannya.
 
-// ===== Blok identitas (sama di semua stage) =====
+// ===== Panel kiri: foto + detail produk + vendor =====
+//
+// Bar detail produk adalah OVERLAY di bawah foto (bukan bar terpisah di
+// bawah foto): nama + chip SKU/brand/kategori menempel di atas foto dengan
+// scrim gelap, sesuai permintaan pemilik 2026-10-26. Foto produk BELUM ADA
+// di model kartu — yang tampil adalah gradasi netral sebagai foto dummy,
+// supaya overlay-nya bisa dinilai dulu. Begitu ada field foto di
+// `KartuPdff`, div gradasi inilah yang diganti <img>; dummy ini jelas-jelas
+// bukan foto produk asli, jadi tidak ada foto karangan.
+//
+// Info yang hilang dari grid lama tidak dibuang: workcode naik ke judul
+// dialog. Batch + design code TIDAK lagi ditulis di bawah chip (permintaan
+// pemilik 2026-10-26). Yang berubah bentuk hanya Vendor (teks bebas →
+// dropdown) dan kategorinya (teks → terisi otomatis dari vendor, atau
+// dipilih sendiri kalau tidak dikenal).
 
-function SeksiIdentitas({ kartu }: { kartu: KartuPdff }) {
+function PanelProduk({
+  kartu,
+  bisaEdit,
+  sumber,
+  daftarVendor = [],
+  petaVendor = {},
+  aksi,
+}: {
+  kartu: KartuPdff;
+  /** Kartu draft di Propose — hanya saat itu dropdown/input boleh diubah. */
+  bisaEdit: boolean;
+  sumber: SumberPapan;
+  daftarVendor?: string[];
+  petaVendor?: Record<string, string>;
+  aksi?: AksiStage;
+}) {
   const { detail } = kartu;
-  return (
-    <section className="space-y-3">
-      <JudulSeksi
-        judul="Product & Proposal Information"
-        keterangan="Informasi dasar produksi yang dipakai untuk membuat workcode dan rencana bahan."
-      />
+  /**
+   * "SKU produk" — akar dari aturan `skuVarian` di `data-kanban.ts` (prefix
+   * LVU + design code tanpa prefix CSC), tanpa warna/ukuran. Kartu tidak
+   * punya field SKU level produk sendiri, jadi ini turunan dari design code
+   * yang sama dengan yang dipakai variant SKU — bukan angka baru.
+   */
+  const skuProduk = detail.designCode ? `LVU-${detail.designCode.replace(/^CSC-/, '')}` : '';
+  const opsiVendor = Array.from(new Set([...daftarVendor, kartu.namaVendor, 'Livou'].filter(Boolean)));
+  const vendorDikenal = kartu.namaVendor in petaVendor;
+  const opsiKategori =
+    KATEGORI_VENDOR[sumber === 'whitelabel' ? 'white_label' : 'production'] ?? [];
 
-      <div className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3">
-        <Sel label="Product" nilai={kartu.productName} />
-        <Sel label="Workcode PDFF" nilai={kartu.workcode} />
-        <Sel label="Batch" nilai={kartu.batch} />
-        <Sel label="Brand" nilai={kartu.brand} />
-        <Sel label="Vendor Category" nilai={kartu.kategoriVendor} />
-        <Sel label="Vendor / CMT" nilai={kartu.namaVendor} />
-        <Sel label="Product / Design Code" nilai={detail.designCode} />
-        <Sel label="Date Request" nilai={kartu.dateRequest} />
-        <Sel label="Category" nilai={detail.kategori} />
+  return (
+    <aside className="w-full space-y-4">
+      {/*
+        Judul panel 1 (permintaan fany 2026-10-30): workcode pindah ke sini
+        dari baris kedua header — panel 2 ("Color & Size …") dan panel 3
+        ("Discussion") sudah punya judul masing-masing. Gaya disamakan
+        dengan JudulSeksi (text-sm semibold), tapi tetap mono karena ini
+        kode; `break-all` supaya kode panjang melipat, bukan meluber, di
+        panel yang sempit.
+      */}
+      <h3 className="break-all font-mono text-sm font-semibold">{kartu.workcode}</h3>
+      <div className="relative aspect-[4/5] overflow-hidden rounded-lg border bg-muted">
+        {/* Foto dummy — lihat komentar panel di atas. */}
+        <div aria-hidden className="absolute inset-0 bg-gradient-to-br from-stone-300 via-stone-200 to-stone-400" />
+        <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/70 via-black/40 to-transparent px-3 pb-3 pt-12">
+          <div className="text-base font-bold leading-tight text-white">{kartu.productName}</div>
+          <div className="mt-1.5 flex flex-wrap gap-1.5">
+            {skuProduk && (
+              <span className="rounded-full border border-white/40 bg-white/15 px-2 py-0.5 font-mono text-xs font-medium text-white">
+                {skuProduk}
+              </span>
+            )}
+            {kartu.brand && (
+              <span className="rounded-full border border-white/40 bg-white/15 px-2 py-0.5 text-xs font-medium text-white">
+                {kartu.brand}
+              </span>
+            )}
+            {detail.kategori && (
+              <span className="rounded-full border border-white/40 bg-white/15 px-2 py-0.5 text-xs font-medium text-white">
+                {detail.kategori}
+              </span>
+            )}
+          </div>
+        </div>
       </div>
-    </section>
+
+      <div className="space-y-3">
+        <div className="space-y-1.5">
+          <div className="text-[11px] text-muted-foreground">Vendor</div>
+          <Select
+            value={kartu.namaVendor}
+            onValueChange={(v) => {
+              // Base UI bisa mengoper `null` (nilai dikosongkan) — tidak ada
+              // item kosong di dropdown ini, jadi null diabaikan saja.
+              if (v !== null) aksi?.ubahVendor?.(kartu, v, petaVendor[v] ?? '');
+            }}
+            disabled={!bisaEdit}
+          >
+            <SelectTrigger aria-label="Pilih vendor">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {opsiVendor.map((v) => (
+                <SelectItem key={v} value={v}>
+                  {v}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+
+        <div className="space-y-1.5">
+          <div className="text-[11px] text-muted-foreground">Kategori Vendor</div>
+          {vendorDikenal ? (
+            <Input readOnly value={kartu.kategoriVendor} aria-label="Kategori vendor" />
+          ) : (
+            <Select
+              value={kartu.kategoriVendor || undefined}
+              onValueChange={(v) => {
+                if (v !== null) aksi?.ubahVendor?.(kartu, kartu.namaVendor, v);
+              }}
+              disabled={!bisaEdit}
+            >
+              <SelectTrigger aria-label="Pilih kategori vendor">
+                <SelectValue placeholder="Pilih kategori" />
+              </SelectTrigger>
+              <SelectContent>
+                {opsiKategori.map((o) => (
+                  <SelectItem key={o.value} value={o.label}>
+                    {o.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+        </div>
+
+        <div className="space-y-1.5">
+          <div className="text-[11px] text-muted-foreground">Tanggal</div>
+          <Input readOnly value={kartu.dateRequest} aria-label="Tanggal" />
+        </div>
+
+        <div className="space-y-1.5">
+          <div className="text-[11px] text-muted-foreground">Dibuat oleh</div>
+          <Input readOnly value={detail.dibuatOleh} aria-label="Dibuat oleh" />
+        </div>
+      </div>
+    </aside>
   );
 }
 
@@ -793,13 +1612,12 @@ function SeksiIdentitas({ kartu }: { kartu: KartuPdff }) {
 //
 // Dua mode, karena isi tabelnya memang berbeda maksudnya per stage:
 //
-//   * mode Cutting : kolom "Plan Qty" diganti jadi kotak isi "Cutting Pcs".
-//                    Plan SENGAJA tidak ikut tampil. Yang dipakai di sini bukan
-//                    lagi rencana produksi, melainkan hasil potong yang sudah
-//                    terjadi — dan memamerkan angka rencana tepat di sebelahnya
-//                    membuat orang membandingkan dua hal yang memang tidak
-//                    harus sama. Selisih antara rencana dan hasil potong itu
-//                    urusan stage berikutnya (Receive), bukan Cutting.
+//   * mode Cutting : kolom "Plan Qty" TETAP tampil sebagai acuan di sebelah
+//                    kotak isi "Cutting Pcs" (permintaan pemilik 2026-10-27,
+//                    membalik keputusan lama yang menyembunyikannya). Plan
+//                    di sini hanya dibaca, tidak bisa diedit; yang diisi
+//                    adalah hasil potongnya. Selisih rencana vs hasil tetap
+//                    dinilai di stage berikutnya (Receive).
 //   * mode plan    : kolom Plan Qty, seperti semula.
 //
 // Dan Share DIHAPUS untuk semua stage. Kolom itu menampilkan persentase porsi
@@ -816,28 +1634,34 @@ function SeksiWarnaUkuran({
   kartu,
   pcs,
   varian,
-  adaTabelBahan,
   modeCutting = false,
   cuttingPcs = {},
   terkunci = false,
+  bisaEditPlan = false,
+  modeAktual = false,
+  kananJudul,
   aksi,
 }: {
   kartu: KartuPdff;
   pcs: number;
   varian: number;
-  /**
-   * Apakah popup ini juga menampilkan tabel BOM di bawah. Hanya Propose dan
-   * Prepare yang punya — stage lain isinya sengaja dikosongkan.
-   *
-   * Tanpa penjagaan ini, popup Cutting/Receive/Upload menulis "Kesiapan bahan
-   * diperiksa di tabel bawah" tepat di atas panel yang berbunyi "Belum ada isi
-   * khusus untuk stage ini": janji yang tidak ada tabelnya, di layar yang
-   * dibaca pemilik saat presentasi.
-   */
-  adaTabelBahan: boolean;
-  /** Stage Cutting: kolom Plan Qty diganti jadi input Cutting Pcs. */
+  /** Stage Cutting: tampil Plan Qty (acuan, teks) + input Cutting Pcs. */
   modeCutting?: boolean;
   cuttingPcs?: Record<string, number>;
+  /**
+   * Stage Receive sampai Finance Validate: tabel bukan lagi rencana saja,
+   * jadi judulnya "Color & Size" (bukan "Color & Size Plan") dan dua kolom
+   * ditambahkan — Cut Qty dan Real Qty.
+   *
+   * Kedua kolom itu MENAMPILKAN Plan Qty, bukan angka tercatat (keputusan
+   * pemilik 2026-10-27, membalik keputusan 2026-10-07 yang memakai Cutting
+   * Qty asli + Real Qty dari barang datang): logikanya tidak boleh ada
+   * selisih — selisih membuat kartu stuck di Receive sampai diputuskan
+   * lewat Solution. Angka tercatatnya tetap hidup di tempatnya
+   * masing-masing: Cutting Pcs di stage Cutting, Masuk Stok/Sisa di seksi
+   * Penerimaan, dan gerbang Lanjut — tabel ini hanya cermin rencananya.
+   */
+  modeAktual?: boolean;
   /**
    * Data Cutting sudah disetujui, jadi pcs-nya tidak boleh diubah (Q11).
    *
@@ -846,7 +1670,19 @@ function SeksiWarnaUkuran({
    * pola yang sama sudah dipakai untuk input unggah bukti di `KotakBukti`.
    */
   terkunci?: boolean;
+  /**
+   * Plan Qty boleh diedit (kartu draft di Propose). Di luar itu tampil teks
+   * biasa — mengikuti pola terkunci yang sudah ada, bukan `disabled` yang
+   * masih bisa difokuskan.
+   */
+  bisaEditPlan?: boolean;
   buktiCutting?: BuktiCutting;
+  /**
+   * Isi kanan judul seksi (fany 2026-10-30): tombol Discussion di kanan
+   * judul "Color & Size Plan" — hanya saat panel Discussion tertutup; saat
+   * terbuka tombolnya hilang dan panel ditutup lewat X pojok kanan atas.
+   */
+  kananJudul?: React.ReactNode;
   aksi?: AksiStage;
 }) {
   const baris = barisVarian(kartu);
@@ -854,29 +1690,40 @@ function SeksiWarnaUkuran({
 
   return (
     <section className="space-y-3">
-      <JudulSeksi
-        judul={modeCutting ? 'Color & Size' : 'Color & Size Plan'}
-        keterangan={
-          modeCutting
-            ? terkunci
-              ? 'Data ini sudah disetujui dan terkunci. Buka lagi lewat tombol "Kembalikan ke Cutting" di bagian bawah — setiap kali dibuka, alasannya dicatat.'
-              : 'Satu baris mewakili satu kombinasi warna dan ukuran. Isi pcs yang benar-benar sudah dipotong.'
-            : adaTabelBahan
-              ? 'Satu baris mewakili satu kombinasi warna dan ukuran. Kesiapan bahan diperiksa di tabel bawah.'
-              : 'Satu baris mewakili satu kombinasi warna dan ukuran.'
-        }
-      />
+      <JudulSeksi judul={modeCutting || modeAktual ? 'Color & Size' : 'Color & Size Plan'} kanan={kananJudul} />
 
+      {/*
+        Pembungkus KEMBALI selebar panel (revisi fany 2026-10-30 atas lebar
+        rapat 2026-10-30): tabel selebar halaman seperti awal, bukan
+        dibatasi jumlah lebar kolom — versi rapat menyisakan bolong besar
+        di kanan panel.
+      */}
       <div className="overflow-hidden rounded-lg border">
         <Table className="table-fixed">
           <TableHeader>
             <TableRow className="bg-muted/50 hover:bg-muted/50">
-              <TableHead className="w-36 text-xs">Color</TableHead>
-              <TableHead className="w-16 text-xs">Size</TableHead>
-              <TableHead className="text-xs">Variant SKU</TableHead>
-              <TableHead className={`text-right text-xs ${modeCutting ? 'w-36' : 'w-24'}`}>
+              <TableHead className="w-56 text-xs">Color</TableHead>
+              <TableHead className="w-20 text-xs">Size</TableHead>
+              <TableHead className="w-32 text-right text-xs">Sellable Stock</TableHead>
+              {modeCutting && <TableHead className="w-32 text-right text-xs">Plan Qty</TableHead>}
+              <TableHead className={`text-right text-xs ${modeCutting ? 'w-36' : 'w-32'}`}>
                 {modeCutting ? 'Cutting Pcs' : 'Plan Qty'}
               </TableHead>
+              {modeAktual && (
+                <>
+                  <TableHead className="w-28 text-right text-xs">Cut Qty</TableHead>
+                  {/*
+                    Real Qty WAJIB punya lebar (w-28) seperti kolom qty lain.
+                    Dulu kolom terakhir tanpa lebar menelan seluruh sisa
+                    lebar tabel (bug laporan pemilik 2026-10-27). Sejak
+                    2026-10-30 lebar pembungkus ditulis eksplisit = jumlah
+                    lebar kolom (lihat komentar di atas pembungkus): sisa
+                    ruang panel tidak lagi dibagi ke kolom, kolom tetap
+                    rapat, tabel menggeser sendiri kalau panel lebih sempit.
+                  */}
+                  <TableHead className="w-28 text-right text-xs">Real Qty</TableHead>
+                </>
+              )}
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -884,11 +1731,19 @@ function SeksiWarnaUkuran({
               const kunci = b.kunci;
               return (
                 <TableRow key={kunci}>
-                  <TableCell className="px-3 py-2">{b.warna}</TableCell>
-                  <TableCell className="px-3 py-2 text-muted-foreground">{b.ukuran}</TableCell>
-                  <TableCell className="truncate px-3 py-2 font-mono text-xs">
-                    {skuVarian(kartu, b.kode, b.ukuran)}
+                  <TableCell className="px-3 py-2">
+                    <div>{b.warna}</div>
+                    <div className="truncate font-mono text-xs text-muted-foreground">
+                      {skuVarian(kartu, b.kode, b.ukuran)}
+                    </div>
                   </TableCell>
+                  <TableCell className="px-3 py-2 text-muted-foreground">{b.ukuran}</TableCell>
+                  <TableCell className="px-3 py-2 text-right tabular-nums">
+                    {b.stokBisaJual ?? '—'}
+                  </TableCell>
+                  {modeCutting && (
+                    <TableCell className="px-3 py-2 text-right tabular-nums">{b.qty} pcs</TableCell>
+                  )}
                   {modeCutting ? (
                     <TableCell className="px-3 py-2">
                       <Input
@@ -919,8 +1774,41 @@ function SeksiWarnaUkuran({
                         }}
                       />
                     </TableCell>
+                  ) : bisaEditPlan ? (
+                    <TableCell className="px-3 py-2">
+                      <Input
+                        type="number"
+                        min={0}
+                        step={1}
+                        inputMode="numeric"
+                        aria-label={`Plan qty ${b.warna} ${b.ukuran}`}
+                        className="h-8 text-right tabular-nums"
+                        value={b.qty}
+                        onChange={(e) => {
+                          const mentah = e.target.value.trim();
+                          // Kotak yang dikosongkan berarti 0, bukan "belum
+                          // diisi": baris plan tidak bisa dihapus dari tabel
+                          // ini, dan total plan harus tetap bisa dihitung.
+                          // (Beda dengan Cutting Pcs, di mana kosong berarti
+                          // varian belum dipotong dan gerbangnya membaca
+                          // kekosongan itu.)
+                          if (mentah === '') {
+                            aksi?.ubahPlanQty?.(kartu, kunci, 0);
+                            return;
+                          }
+                          const n = Number(mentah);
+                          if (Number.isFinite(n) && n >= 0) aksi?.ubahPlanQty?.(kartu, kunci, n);
+                        }}
+                      />
+                    </TableCell>
                   ) : (
                     <TableCell className="px-3 py-2 text-right tabular-nums">{b.qty} pcs</TableCell>
+                  )}
+                  {modeAktual && (
+                    <>
+                      <TableCell className="px-3 py-2 text-right tabular-nums">{b.qty} pcs</TableCell>
+                      <TableCell className="px-3 py-2 text-right tabular-nums">{b.qty} pcs</TableCell>
+                    </>
                   )}
                 </TableRow>
               );
@@ -933,6 +1821,14 @@ function SeksiWarnaUkuran({
         <span className="text-xs text-muted-foreground">{varian} variation rows</span>
         {modeCutting ? (
           <span className="font-semibold tabular-nums">Total cutting {totalCutting} PCS</span>
+        ) : modeAktual ? (
+          // Total REAL, bukan total plan (keputusan pemilik 2026-10-29,
+          // meneruskan aturan 2026-10-06/07: sesudah Receive, total dihitung
+          // dari Real Qty). Angkanya sama dengan `pcs` karena kolom Real Qty
+          // saat ini menampilkan Plan Qty (pembalikan 2026-10-27) — kalau
+          // pembalikan itu suatu saat dibatalkan, total ini harus menjumlah
+          // kolom Real Qty yang sebenarnya, bukan `pcs`.
+          <span className="font-semibold tabular-nums">Total real {pcs} PCS</span>
         ) : (
           <span className="font-semibold tabular-nums">Total plan {pcs} PCS</span>
         )}
@@ -942,72 +1838,600 @@ function SeksiWarnaUkuran({
 }
 
 // ===== Stage Propose =====
+//
+// Tidak ada komponen seksi Propose: BOM tidak ditampilkan di Propose (hanya
+// di Prepare), dan Draft/Simpan hidup di FooterApproval. Rasional lengkapnya
+// ada di komentar tempat seksi ini dulu dipanggil, di IsiPopup.
 
-function SeksiPropose({
+// ===== Footer Propose (bawah panel tengah) =====
+//
+// Tombol Approve/Reject menempel di bawah panel tengah: kolom scroll memakai
+// flex-col dan footer ini `mt-auto`, jadi saat isi Propose pendek tombolnya
+// duduk di bawah panel (bukan mengambang di bawah tabel); saat isi panjang
+// ia mengikuti isi seperti tombol Lanjut stage lain. Tanpa garis pemisah
+// (permintaan pemilik 2026-10-27: border-nya jelek). Konfirmasi
+// "Setujui ...?" tampil di tempat yang sama — klik Approve → konfirmasi
+// di sini → Ya, Approve.
+//
+// Selama kartu masih draft, posisi Approve DIGANTIKAN tombol Draft/Simpan
+// (permintaan pemilik 2026-10-27): Approve baru muncul setelah kartu
+// disimpan. Draft = tetap draft dan dialog ditutup (kembali ke papan, kartu
+// tetap bisa diedit nanti). Simpan = kunci kartu dan TETAP di dialog,
+// supaya Approve langsung bisa ditekan tanpa buka ulang.
+//
+// Reject di samping Approve (permintaan pemilik 2026-10-27, di footer dan
+// di quick button diskusi "biar samaan"): Reject merah di kiri, Approve
+// hijau di kanan. Reject mengembalikan kartu menjadi draft supaya bisa
+// diperbaiki, dengan breaker penanda di diskusi — cerminan `kembalikanCutting`
+// di PapanFulfillment. Konfirmasinya dua arah (mode 'approve'/'tolak')
+// supaya teks kotaknya tidak tertukar.
+
+function FooterApproval({
   kartu,
   tujuan,
-  adaPrepare,
   aksi,
+  onTutup,
 }: {
   kartu: KartuPdff;
   /** Stage setelah Propose di papan ini — di White Label bukan Prepare. */
   tujuan?: StagePapan;
-  /** Papan ini punya kolom Prepare? Kalau tidak, jangan menjanjikannya. */
-  adaPrepare: boolean;
   aksi?: AksiStage;
+  /** Menutup dialog — dipakai tombol Draft di footer kartu draft. */
+  onTutup?: () => void;
 }) {
-  const [konfirmasi, setKonfirmasi] = useState(false);
+  // Konfirmasi dua arah: 'approve' atau 'tolak'. Polanya sama — klik aksi →
+  // konfirmasi di footer → Ya. Tanpa mode, kotak tolak akan menanyakan teks
+  // approve (atau sebaliknya).
+  const [konfirmasi, setKonfirmasi] = useState<'approve' | 'tolak' | null>(null);
   // Tujuan approve mengikuti kolom berikutnya di papan ini. Menulis "Prepare"
   // tetap akan salah di papan White Label, yang langsung menuju Invoice
   // Logistic — dan teks popup adalah satu-satunya tempat pemilik melihat ke
   // mana kartunya akan pindah sebelum menekan tombolnya.
   const namaTujuan = tujuan?.label ?? 'stage berikutnya';
 
+  // Baris aksi menempel di bawah panel (pembungkusnya `mt-auto` di kolom
+  // scroll) — tanpa garis pemisah (permintaan pemilik 2026-10-27:
+  // border-nya jelek). Lihat catatan di pemanggilnya di `IsiPopup`.
   return (
-    <>
-      <section className="space-y-3">
-        <JudulSeksi
-          judul="Material Requirements (BOM)"
-          keterangan={
-            adaPrepare
-              ? 'Perkiraan bahan untuk usulan ini. Stoknya diperiksa ulang saat kesiapan bahan dikerjakan di stage Prepare.'
-              : 'Perkiraan bahan untuk usulan ini. Barang white label dibeli utuh dari vendor, jadi tidak ada pemeriksaan kesiapan bahan setelah ini.'
-          }
-        />
-        <TabelBahan kartu={kartu} />
-      </section>
-
-      <section className="space-y-3">
-        <JudulSeksi
-          judul="Approval"
-          keterangan={`Usulan ini belum masuk produksi. Menyetujuinya memindahkan kartu ke stage ${namaTujuan}.`}
-        />
-
-        {konfirmasi ? (
-          <div className="space-y-3 rounded-lg border border-amber-300 bg-amber-50 p-3 dark:border-amber-700 dark:bg-amber-950/40">
-            <p className="text-xs text-amber-900 dark:text-amber-100">
+    <div>
+      {konfirmasi ? (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          {konfirmasi === 'approve' ? (
+            <p className="text-xs">
               Setujui <span className="font-semibold">{kartu.productName}</span>? Produk dan
               variannya didaftarkan otomatis, lalu kartunya pindah ke {namaTujuan}.
             </p>
-            <div className="flex gap-2">
-              <Button variant="outline" size="sm" onClick={() => setKonfirmasi(false)}>
-                Batal
-              </Button>
-              <Button size="sm" onClick={() => aksi?.approve(kartu)}>
+          ) : (
+            <p className="text-xs">
+              Tolak <span className="font-semibold">{kartu.productName}</span>? Kartunya
+              kembali menjadi draft supaya bisa diperbaiki.
+            </p>
+          )}
+          <div className="flex gap-2">
+            <Button variant="outline" size="sm" onClick={() => setKonfirmasi(null)}>
+              Batal
+            </Button>
+            {konfirmasi === 'approve' ? (
+              <Button
+                size="sm"
+                className="bg-green-600 text-white hover:bg-green-700"
+                onClick={() => aksi?.approve(kartu)}
+              >
                 Ya, Approve
               </Button>
+            ) : (
+              <Button size="sm" variant="destructive" onClick={() => aksi?.tolak?.(kartu)}>
+                Ya, Reject
+              </Button>
+            )}
+          </div>
+        </div>
+      ) : (
+        <div className="flex items-center justify-between gap-3">
+          <span />
+          {/*
+            Kartu draft: Draft/Simpan menggantikan posisi Approve. Tanpa
+            handler simpanDraft, fallback-nya Approve yang terkunci seperti
+            sebelumnya — supaya tidak ada dialog tanpa tombol sama sekali.
+          */}
+          {kartu.draft === true && aksi?.simpanDraft ? (
+            <div className="flex gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  aksi.simpanDraft?.(kartu, true);
+                  onTutup?.();
+                }}
+              >
+                Draft
+              </Button>
+              <Button type="button" onClick={() => aksi.simpanDraft?.(kartu, false)}>
+                Simpan
+              </Button>
             </div>
+          ) : (
+            <div className="flex gap-2">
+              {/*
+                Reject di KIRI, Approve di KANAN (keputusan 2026-10-27):
+                mengikuti pola kotak konfirmasi di atas (Batal kiri, aksi
+                kanan), dan aksi utama (Approve) paling kanan + paling
+                tegas. Reject merah (varian destructive), Approve hijau —
+                tema belum punya token success, jadi hijaunya memakai
+                green-600 seperti badge "Ready" di kartu papan.
+                Tanpa handler tolak, hanya Approve yang tampil.
+              */}
+              {aksi?.tolak && (
+                <Button
+                  type="button"
+                  variant="destructive"
+                  disabled={kartu.draft === true}
+                  onClick={() => setKonfirmasi('tolak')}
+                >
+                  Reject
+                </Button>
+              )}
+              <Button
+                type="button"
+                className="bg-green-600 text-white hover:bg-green-700"
+                disabled={kartu.draft === true}
+                onClick={() => setKonfirmasi('approve')}
+              >
+                Approve
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ===== Panel diskusi per kartu =====
+//
+// Menempel di kartu (field `diskusi` di `KartuPdff`), jadi chat satu kartu
+// tidak pernah tercampur dengan kartu lain. Breaker pindah stage bukan
+// diketik orang — ia ditambahkan handler pindah stage di `PapanFulfillment`
+// sebagai entri tipe 'breaker'. Pesan yang dikirim dari sini memakai jam
+// sekarang; tanggalnya dikelompokkan jadi pemisah tanggal gaya WhatsApp.
+
+/**
+ * Teks yang DICARI untuk satu entri diskusi — dipakai hasilCari supaya
+ * yang terhitung sama dengan yang tampil + disorot. Pesan biasa = teksnya
+ * apa adanya; breaker = nama pemindah + judul kejadian + tanggal/jam
+ * (bagian-bagian yang tampil di kartu breaker).
+ */
+
+function SeksiDiskusi({
+  kartu,
+  aksi,
+  namaPengirim,
+  bisaApprove,
+  bolehLanjut,
+  labelLanjut,
+}: {
+  kartu: KartuPdff;
+  aksi?: AksiStage;
+  /** Nama akun yang login — penanda "pesan saya" + nama pengirim baru. */
+  namaPengirim?: string;
+  /** Hanya di Propose tombol Approve/Reject cepat tampil (aturan tombol utama). */
+  bisaApprove?: boolean;
+  /** Gerbang tombol Lanjut cepat di stage lain — sama dengan gerbang sectionnya. */
+  bolehLanjut?: boolean;
+  /** Label tombol Lanjut cepat; tidak ada = tidak ada stage berikutnya. */
+  labelLanjut?: string;
+}) {
+  const [teks, setTeks] = useState('');
+  // Cari pesan (permintaan pemilik 2026-10-27): ikon Search di header
+  // membuka baris cari; Enter/panah melompat antar hasil, Escape menutup.
+  const [cariTerbuka, setCariTerbuka] = useState(false);
+  const [kataCari, setKataCari] = useState('');
+  const [indeksHasil, setIndeksHasil] = useState(0);
+  const refPesan = useRef(new Map<string, HTMLDivElement>());
+  const daftar: PesanDiskusi[] = kartu.diskusi ?? [];
+  const kirim = () => {
+    const isi = teks.trim();
+    if (!isi) return;
+    aksi?.kirimDiskusi?.(kartu, isi);
+    setTeks('');
+  };
+
+  // Nama saya: dari akun, atau 'Kamu' bila belum dimuat. Pesan lama yang
+  // terlanjur memakai 'Kamu' tetap dihitung sebagai pesan sendiri.
+  const namaSaya = namaPengirim ?? 'Kamu';
+  const milikSaya = (pengirim?: string) => pengirim === namaSaya || pengirim === 'Kamu';
+  // Pembuat kartu = penanda "Creator" di nama pengirim.
+  const pembuat = kartu.detail.dibuatOleh;
+
+  // Pemisah tanggal: tampil saat tanggal pesan BERBEDA dari pesan
+  // sebelumnya (breaker tidak ikut menghitung — teksnya sudah memuat
+  // tanggalnya sendiri). Ditulis tanpa variabel yang ditugasi ulang di
+  // dalam map: pesan sebelumnya dicari dari daftar, bukan dari state
+  // yang berjalan — supaya tidak ada penugasan ulang saat render.
+  const baris = daftar.map((m, i) => {
+    if (m.tipe === 'breaker') {
+      return { kunci: m.id, pisah: null as string | null, lanjutan: false, pesan: m };
+    }
+    const sebelum = daftar
+      .slice(0, i)
+      .reverse()
+      .find((x) => x.tipe === 'pesan');
+    const pisah = sebelum?.tanggal !== m.tanggal ? m.tanggal : null;
+    // Lanjutan (gaya WhatsApp, fany 2026-11-02): pesan berurutan dari
+    // pengirim yang sama di hari yang sama — avatar + nama hanya di
+    // bubble pertama, jam masuk ke ujung bubble, jaraknya rapat. Breaker
+    // atau ganti tanggal memutus rangkaian (avatar muncul lagi).
+    const itemSebelum = daftar[i - 1];
+    const lanjutan =
+      itemSebelum?.tipe === 'pesan' &&
+      itemSebelum.pengirim === m.pengirim &&
+      itemSebelum.tanggal === m.tanggal;
+    return { kunci: m.id, pisah, lanjutan, pesan: m };
+  });
+
+  // Hasil cari: breaker ikut dihitung, dicocokkan dengan teksCari-nya
+  // (nama pemindah + judul + tanggal/jam) — supaya yang terhitung sama
+  // dengan yang tampil + disorot di kartu. Indeks dijepit supaya pesan
+  // baru yang masuk saat mencari tidak membuat indeks keluar.
+  const kata = kataCari.trim().toLowerCase();
+  const hasilCari =
+    kata === '' ? [] : baris.filter(({ pesan }) => teksCari(pesan).toLowerCase().includes(kata));
+  const indeksAktif = hasilCari.length === 0 ? 0 : Math.min(indeksHasil, hasilCari.length - 1);
+  const hasilAktif = hasilCari[indeksAktif] ?? null;
+
+  const lompatHasil = (arah: 1 | -1) => {
+    if (hasilCari.length === 0) return;
+    const berikutnya = (indeksAktif + arah + hasilCari.length) % hasilCari.length;
+    setIndeksHasil(berikutnya);
+    const target = hasilCari[berikutnya];
+    if (target) {
+      refPesan.current.get(target.kunci)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  };
+
+  const cariPesan = (nilai: string) => {
+    setKataCari(nilai);
+    setIndeksHasil(0);
+    const k = nilai.trim().toLowerCase();
+    if (k === '') return;
+    const pertama = baris.find(({ pesan }) => teksCari(pesan).toLowerCase().includes(k));
+    if (pertama) {
+      refPesan.current.get(pertama.kunci)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  };
+
+  const tutupCari = () => {
+    setKataCari('');
+    setCariTerbuka(false);
+  };
+
+  return (
+    <section className="flex min-h-0 flex-1 flex-col space-y-3 p-3">
+      {/*
+        Kotak isi TANPA BORDER (fany 2026-10-30, bagian dari popup tanpa
+        border): garis di sekeliling isi diskusi dihapus — isinya langsung
+        di atas panel putih, seperti panel diskusi di Creator Space.
+      */}
+      {/*
+        pr-10: X melayang di pojok kanan atas dialog menimpa baris ini —
+        ikon cari digeser ke kiri supaya tidak ketutup X.
+      */}
+      <div className="flex items-center justify-between gap-2 pr-10">
+        <h3 className="text-sm font-semibold">Discussion</h3>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className="h-7 w-7 shrink-0"
+          aria-label="Cari di diskusi"
+          aria-expanded={cariTerbuka}
+          onClick={() => {
+            if (cariTerbuka) tutupCari();
+            else setCariTerbuka(true);
+          }}
+        >
+          <Search className="size-4" />
+        </Button>
+      </div>
+
+      {cariTerbuka && (
+        <div className="flex items-center gap-1.5">
+          <Input
+            value={kataCari}
+            onChange={(e) => cariPesan(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                lompatHasil(e.shiftKey ? -1 : 1);
+              }
+              if (e.key === 'Escape') {
+                e.stopPropagation();
+                tutupCari();
+              }
+            }}
+            placeholder="Cari pesan..."
+            aria-label="Cari pesan di diskusi"
+            autoFocus
+            className="h-8"
+          />
+          <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground" aria-live="polite">
+            {kata === '' ? '' : `${hasilCari.length === 0 ? 0 : indeksAktif + 1}/${hasilCari.length}`}
+          </span>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="h-8 w-8 shrink-0"
+            disabled={hasilCari.length === 0}
+            onClick={() => lompatHasil(-1)}
+            aria-label="Hasil sebelumnya"
+          >
+            <ChevronUp className="size-4" />
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="h-8 w-8 shrink-0"
+            disabled={hasilCari.length === 0}
+            onClick={() => lompatHasil(1)}
+            aria-label="Hasil berikutnya"
+          >
+            <ChevronDown className="size-4" />
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="h-8 w-8 shrink-0"
+            onClick={tutupCari}
+            aria-label="Tutup pencarian"
+          >
+            <X className="size-4" />
+          </Button>
+        </div>
+      )}
+
+      {/*
+        Daftar pesan mengisi sisa tinggi panel + scroll SENDIRI (permintaan
+        fany 2026-10-30): tombol cepat + kolom ketik di bawahnya jadi nempel
+        di dasar panel — tidak lagi ngambang saat chat pendek, tidak lagi
+        makin turun saat chat bertambah.
+      */}
+      <div className="scroll-rapi min-h-0 flex-1 overflow-y-auto">
+        {baris.map(({ kunci, pisah, lanjutan, pesan }) => (
+          <div
+            key={kunci}
+            ref={(el) => {
+              if (el) refPesan.current.set(kunci, el);
+              else refPesan.current.delete(kunci);
+            }}
+            className={cn(
+              'space-y-3 first:mt-0',
+              // Jarak antar bubble PERSIS WhatsApp (fany 2026-11-02):
+              // rangkaian yang sama rapat (2px), ganti pengirim / breaker /
+              // chip tanggal 12px. Chip tanggal ke bubble di bawahnya juga
+              // 12px (space-y-3).
+              lanjutan ? 'mt-0.5' : 'mt-3'
+            )}
+          >
+            {pisah && (
+              <div className="flex justify-center">
+                <span className="rounded-full bg-muted px-2.5 py-0.5 text-[11px] font-medium text-muted-foreground">
+                  {pisah}
+                </span>
+              </div>
+            )}
+            {pesan.tipe === 'breaker' ? (
+              // Kartu aksi BERWARNA ala Creator Space (fany 2026-10-30,
+              // menggantikan chip abu 2026-10-30): breaker tampil seperti
+              // pesan chat — nama + avatar pemindah di atas, kartu
+              // ber-border warna menurut jenis kejadian di bawahnya
+              // (judul + jam). Warnanya yang membedakan kartu aksi dari
+              // chat biasa; rata mengikuti pengirimnya (sendiri = kanan),
+              // seperti pesan. Tanpa pengirim, kartu tampil tanpa baris nama.
+              <div
+                className={`flex flex-col gap-1 ${
+                  milikSaya(pesan.pengirim) ? 'items-end' : 'items-start'
+                }`}
+              >
+                {pesan.pengirim && (
+                  <span
+                    className={`flex items-center gap-1.5 text-[11px] font-medium ${
+                      warnaPengirim(pesan.pengirim).teks
+                    } ${milikSaya(pesan.pengirim) ? 'flex-row-reverse' : ''}`}
+                  >
+                    <span
+                      className={`flex size-9 items-center justify-center rounded-full text-[11px] font-semibold text-white ${warnaPengirim(pesan.pengirim).bg}`}
+                    >
+                      {inisialNama(pesan.pengirim)}
+                    </span>
+                    {pesan.pengirim}
+                    {pesan.pengirim === pembuat && (
+                      <span className="rounded-full bg-primary/10 px-1.5 py-0.5 text-[10px] font-semibold text-primary">
+                        Creator
+                      </span>
+                    )}
+                  </span>
+                )}
+                <div className={`w-full rounded-xl px-3 py-2 ${warnaBreaker(pesan.teks)}`}>
+                  <div className="text-sm font-semibold">
+                    {sorotTeks(stageBreaker(pesan.teks), kata, false)}
+                  </div>
+                  <div className="text-sm">
+                    {sorotTeks(pesan.teks.split(' • ')[0], kata, hasilAktif?.kunci === kunci)}
+                  </div>
+                  {pesan.tanggal && pesan.waktu && (
+                    <div className="mt-0.5 text-[11px] text-muted-foreground">
+                      {sorotTeks(`${pesan.tanggal} · ${pesan.waktu}`, kata, false)}
+                    </div>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div
+                className={`flex flex-col gap-1 ${
+                  milikSaya(pesan.pengirim) ? 'items-end' : 'items-start'
+                }`}
+              >
+                {/*
+                  AVATAR + NAMA gaya WhatsApp (fany 2026-11-02): avatar bulat
+                  inisial + nama hanya di BUBBLE PERTAMA tiap rangkaian pesan
+                  berurutan dari pengirim yang sama — bubble lanjutan
+                  (lanjutan) tidak punya nama/avatar, tapi tetap diberi
+                  pengisi selebar avatar supaya tepi bubble-nya sejajar.
+                  Pesan sendiri TANPA tulisan 'Kamu'. Nama digeser ml-11
+                  supaya sejajar dengan bubble, bukan dengan avatar (avatar
+                  36px + gap 8px = 44px). Jam TIDAK lagi di bawah bubble —
+                  masuk ke ujung bubble (float kanan, ala WhatsApp).
+                */}
+                {!lanjutan && pesan.pengirim && !milikSaya(pesan.pengirim) && (
+                  <span className={`ml-11 text-[11px] font-medium ${warnaPengirim(pesan.pengirim).teks}`}>
+                    {pesan.pengirim}
+                    {pesan.pengirim === pembuat && (
+                      <span className="ml-1.5 rounded-full bg-primary/10 px-1.5 py-0.5 text-[10px] font-semibold text-primary">
+                        Creator
+                      </span>
+                    )}
+                  </span>
+                )}
+                {/*
+                  SEMUA bubble abu-abu (keputusan pemilik 2026-10-29): bubble
+                  hitam pesan sendiri warnanya sama persis dengan tombol cepat
+                  Lanjut yang hitam, jadi keduanya sulit dibedakan. Dengan
+                  semua bubble bg-muted, tombol hitam jadi satu-satunya elemen
+                  hitam di panel dan langsung kebaca sebagai tombol. Pesan
+                  sendiri tetap dikenali dari rata kanan + avatar di kanan —
+                  bukan dari warna, dan tanpa tulisan nama.
+                */}
+                <div className="flex items-center gap-2">
+                  {pesan.pengirim && !milikSaya(pesan.pengirim) &&
+                    (lanjutan ? (
+                      <span className="size-9 shrink-0" aria-hidden="true" />
+                    ) : (
+                      <span
+                        className={`flex size-9 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold text-white ${warnaPengirim(pesan.pengirim).bg}`}
+                      >
+                        {inisialNama(pesan.pengirim)}
+                      </span>
+                    ))}
+                  {/*
+                    Bubble pesan sendiri HIJAU ala WhatsApp (fany
+                    2026-11-02): #dcf8c6 (terang) / #005c4b (gelap) — pesan
+                    orang lain tetap abu-abu. Tombol Lanjut hitam tetap
+                    satu-satunya elemen hitam, jadi alasan bubble abu-abu
+                    semua (2026-10-29) tidak dilanggar.
+                  */}
+                  <span
+                    className={`max-w-[85%] rounded-2xl px-3 py-2 text-sm leading-snug ${
+                      milikSaya(pesan.pengirim)
+                        ? 'rounded-br-sm bg-[#dcf8c6] dark:bg-[#005c4b]'
+                        : 'rounded-bl-sm bg-muted'
+                    }`}
+                  >
+                    {sorotTeks(pesan.teks, kata, hasilAktif?.kunci === kunci)}
+                    {/*
+                      Jam di UJUNG bubble (fany 2026-11-02, ala WhatsApp):
+                      float kanan + mt-2 supaya sejajar dasar baris terakhir
+                      — pesan pendek jamnya sebaris dengan teks, pesan
+                      panjang jamnya di pojok kanan bawah bubble.
+                    */}
+                    <span className="float-right mt-2 ml-2 text-[10px] leading-none text-muted-foreground/60">
+                      {pesan.waktu}
+                    </span>
+                  </span>
+                  {pesan.pengirim && milikSaya(pesan.pengirim) &&
+                    (lanjutan ? (
+                      <span className="size-9 shrink-0" aria-hidden="true" />
+                    ) : (
+                      <span
+                        className={`flex size-9 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold text-white ${warnaPengirim(pesan.pengirim).bg}`}
+                      >
+                        {inisialNama(pesan.pengirim)}
+                      </span>
+                    ))}
+                </div>
+              </div>
+            )}
           </div>
-        ) : (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-muted/30 p-3">
-            <p className="max-w-md text-xs text-muted-foreground">
-              Produk dan varian baru didaftarkan otomatis begitu usulan ini disetujui.
-            </p>
-            <Button onClick={() => setKonfirmasi(true)}>Approve</Button>
-          </div>
-        )}
-      </section>
-    </>
+        ))}
+      </div>
+
+      {/*
+        Tombol cepat di diskusi (permintaan pemilik 2026-10-26, dipindah
+        2026-10-26 ke atas tombol kirim; Reject ditambah 2026-10-27 "biar
+        samaan" dengan footer; diperluas 2026-10-27 ke semua stage):
+        langsung jalan TANPA konfirmasi — itu yang membuatnya "cepat".
+        Di Propose, Approve/Reject seperti footer, terkunci selama draft.
+        Di stage lain, satu tombol Lanjut yang gerbangnya SAMA dengan tombol
+        Lanjut di section stage itu (dihitung pemanggil dari helper yang
+        sama), terkunci selama draft juga. Reject tidak ada di luar Propose:
+        tidak ada aksi tolak umum — `tolak` mengembalikan usulan jadi draft.
+        Menekan tombol apa pun menutup dialog, sama seperti tombol utama
+        (aksi yang sama). Susunan dan warnanya sama dengan footer: Reject
+        merah di kiri, Approve hijau di kanan. Tombol Lanjut di stage lain
+        HITAM (varian default) — yang berwarna hanya di Propose (permintaan
+        pemilik 2026-10-27).
+      */}
+      {bisaApprove && aksi?.approve ? (
+        <div className="flex justify-end gap-2">
+          {aksi?.tolak && (
+            <Button
+              type="button"
+              size="sm"
+              variant="destructive"
+              disabled={kartu.draft === true}
+              onClick={() => aksi.tolak?.(kartu)}
+            >
+              Reject
+            </Button>
+          )}
+          <Button
+            type="button"
+            size="sm"
+            className="bg-green-600 text-white hover:bg-green-700"
+            disabled={kartu.draft === true}
+            onClick={() => aksi.approve?.(kartu)}
+          >
+            Approve
+          </Button>
+        </div>
+      ) : labelLanjut && aksi ? (
+        <div className="flex justify-end gap-2">
+          <Button
+            type="button"
+            size="sm"
+            disabled={!bolehLanjut || kartu.draft === true}
+            onClick={() => aksi.lanjutStage(kartu)}
+          >
+            {labelLanjut}
+          </Button>
+        </div>
+      ) : null}
+
+      {aksi?.kirimDiskusi && (
+        <div className="flex gap-2">
+          <Input
+            value={teks}
+            onChange={(e) => setTeks(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') kirim();
+            }}
+            placeholder="Tulis pesan…"
+            aria-label="Tulis pesan diskusi"
+          />
+          <Button
+            type="button"
+            size="icon"
+            onClick={kirim}
+            disabled={teks.trim() === ''}
+            aria-label="Kirim pesan"
+          >
+            <ArrowUp className="h-4 w-4" />
+          </Button>
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -1015,54 +2439,63 @@ function SeksiPropose({
 
 function SeksiPrepare({
   kartu,
-  pcs,
   ringkas,
-  tujuan,
+  kunciBaris = {},
   aksi,
 }: {
   kartu: KartuPdff;
-  pcs: number;
   ringkas: RingkasanBahan;
+  /** Baris bahan yang sudah dikunci (centang) — peta kunci baris -> `true`. */
+  kunciBaris?: Record<string, boolean>;
   /** Stage berikutnya di papan ini — di papan White Label bukan Cutting. */
   tujuan?: StagePapan;
   aksi?: AksiStage;
 }) {
-  const persen = ringkas.total > 0 ? Math.round((ringkas.siap / ringkas.total) * 100) : 0;
-  // Label tombol mengikuti kolom berikutnya yang benar-benar ada di papan ini.
-  // Menulis "Mulai Cutting" tetap akan salah di papan White Label, yang tidak
-  // punya Cutting — kolom setelah Prepare di sana Invoice Logistic.
-  const label = `Lanjut ke ${tujuan?.label ?? 'stage berikutnya'}`;
+  // Baris bahan untuk dot progres di bawah, dari sumber yang sama dengan
+  // tabel — supaya dot ke-n selalu berarti baris ke-n.
+  const barisBahan = bahanKartu(kartu);
 
   return (
     <section className="space-y-3">
-      <JudulSeksi
-        judul="Material Requirements (BOM)"
-        keterangan={`Dihitung dari ${pcs} rencana pcs. Centang tiap baris yang barangnya sudah benar-benar dibeli.`}
-      />
+      <JudulSeksi judul="Material Requirements (BOM)" />
 
-      <TabelBahan kartu={kartu} denganCentang aksi={aksi} />
+      <TabelBahan kartu={kartu} kunciBaris={kunciBaris} aksi={aksi} />
 
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3">
         <div className="min-w-[240px] flex-1 space-y-2">
           <div className="flex items-center justify-between text-xs">
             <span className="font-medium">Material readiness</span>
             <span className="tabular-nums text-muted-foreground">
-              {ringkas.siap}/{ringkas.total} baris siap
+              {ringkas.siap}/{ringkas.total}
             </span>
           </div>
-          <Progress value={persen} className="h-2" />
-          <p className="text-xs text-muted-foreground">
-            {ringkas.lengkap
-              ? `Semua bahan sudah siap. Kartu boleh masuk ${tujuan?.label ?? 'stage berikutnya'}.`
-              : `Kartu baru bisa lanjut setelah semua baris bahan siap.` +
-                (ringkas.kurang > 0
-                  ? ` ${ringkas.kurang} baris masih di bawah stok tersedia.`
-                  : '')}
-          </p>
+          {/*
+            Progres strip (permintaan pemilik 2026-10-27, contoh visualnya
+            dot + "3/6", lalu revisi: strip, bukan dot): satu segmen per
+            baris bahan, melebar mengisi kotak — supaya kebaca sebagai
+            progress bar sampai ke tulisan "siap/total" di kanan atas, bukan
+            garis putus-putus. Sejak 2026-11-10 segmennya mengikuti KUNCI,
+            bukan angka stok: hijau kalau barisnya sudah dikunci, merah kalau
+            stoknya kurang (Run Out — tidak bisa dikunci), abu-abu kalau
+            stoknya cukup tapi belum dikunci. Hitungan "siap/total" di atas
+            juga hitungan kunci — lihat `ringkasBahan()`.
+          */}
+          <div className="flex items-center gap-1" aria-label={`${ringkas.siap} dari ${ringkas.total} baris bahan terkunci`}>
+            {barisBahan.map((b) => (
+              <span
+                key={b.kunci}
+                className={cn(
+                  'h-2.5 flex-1 rounded-full',
+                  kunciBaris[b.kunci] === true
+                    ? 'bg-green-500'
+                    : b.status === 'kurang'
+                      ? 'bg-red-500'
+                      : 'bg-zinc-300 dark:bg-zinc-600'
+                )}
+              />
+            ))}
+          </div>
         </div>
-        <Button disabled={!ringkas.lengkap} onClick={() => aksi?.lanjutStage(kartu)}>
-          {label}
-        </Button>
       </div>
     </section>
   );
@@ -1083,14 +2516,12 @@ function SeksiPrepare({
 function SeksiCutting({
   kartu,
   ringkas,
-  tujuan,
   bukti,
   terkunci,
   aksi,
 }: {
   kartu: KartuPdff;
   ringkas: RingkasanCutting;
-  tujuan?: StagePapan;
   bukti: Record<string, BerkasBukti[]>;
   /** Data sudah disetujui: input dan bukti terkunci, tombol Lanjut hilang. */
   terkunci: boolean;
@@ -1098,14 +2529,10 @@ function SeksiCutting({
 }) {
   const persenBukti = ringkas.totalBukti > 0 ? Math.round((ringkas.bukti / ringkas.totalBukti) * 100) : 0;
   const persenVarian = ringkas.total > 0 ? Math.round((ringkas.terisi / ringkas.total) * 100) : 0;
-  const label = `Lanjut ke ${tujuan?.label ?? 'stage berikutnya'}`;
 
   return (
     <section className="space-y-3">
-      <JudulSeksi
-        judul="Bukti Cutting"
-        keterangan="Dua bukti wajib sebelum kartu boleh lanjut. Berkas belum dikirim ke server — baru ditampilkan di peramban."
-      />
+      <JudulSeksi judul="Bukti Cutting" />
 
       <div className="grid gap-3 sm:grid-cols-2">
         {JENIS_BUKTI_CUTTING.map((j) => (
@@ -1113,7 +2540,6 @@ function SeksiCutting({
             key={j.id}
             jenis={j.id}
             judul={j.judul}
-            keterangan={j.keterangan}
             terima={j.terima}
             sudahAda={(bukti[j.id] ?? []).length > 0}
             berkas={bukti[j.id] ?? []}
@@ -1124,7 +2550,15 @@ function SeksiCutting({
         ))}
       </div>
 
-      <div className="space-y-3 rounded-lg border p-3">
+      {/*
+        Progres ini TETAP di seksi ini, menempel pada bukti yang diukurnya
+        (permintaan pemilik 2026-10-27: yang pindah ke bawah panel hanya
+        tombol Lanjut-nya, bukan kotaknya). Tombolnya dirender IsiPopup
+        sebagai footer bawah panel (mt-auto, seperti FooterApproval di
+        Propose), supaya selalu di tepi bawah saat isi pendek dan mengikuti
+        isi saat isi panjang.
+      */}
+      <div className="rounded-lg border p-3">
         <div className="grid gap-3 sm:grid-cols-2">
           <div className="space-y-2">
             <div className="flex items-center justify-between text-xs">
@@ -1145,27 +2579,6 @@ function SeksiCutting({
             <Progress value={persenBukti} className="h-2" />
           </div>
         </div>
-
-        <p className="text-xs text-muted-foreground">
-          {terkunci
-            ? 'Data ini sudah disetujui dan tercatat. Untuk mengubahnya, kembalikan dulu ke Cutting — alasannya ikut dicatat.'
-            : ringkas.lengkap
-              ? `Cutting selesai dicatat. Kartu boleh masuk ${tujuan?.label ?? 'stage berikutnya'}.`
-              : 'Kartu baru bisa lanjut setelah tiap varian punya pcs cutting dan kedua bukti terunggah.'}
-        </p>
-
-        {/* Saat terkunci, tombol Lanjut DIHILANGKAN, bukan dimatikan. Data
-            sudah tercatat dan kartu sudah ada di stage berikutnya — tombol
-            yang masih ada di sini hanya menjalankan perpindahan yang sama
-            untuk kedua kalinya, dan tidak ada gunanya. Panel pengembaliannya
-            dirender IsiPopup, bukan di sini; lihat catatan di sana. */}
-        {!terkunci && (
-          <div className="flex justify-end">
-            <Button disabled={!ringkas.lengkap} onClick={() => aksi?.lanjutStage(kartu)}>
-              {label}
-            </Button>
-          </div>
-        )}
       </div>
     </section>
   );
@@ -1246,7 +2659,6 @@ function SeksiInvoiceLogistic({
   kartu,
   bukti,
   terkunci,
-  tujuan,
   aksi,
 }: {
   kartu: KartuPdff;
@@ -1258,21 +2670,13 @@ function SeksiInvoiceLogistic({
   const tahap = kartu.tahapAkhir ?? {};
   const kode = tahap.kodeShipmentLivou ?? '';
   const tanggal = tahap.dateInvoiceLogistic ?? '';
-  const ringkas = ringkasTahapBukti(bukti, 'invoice-logistic');
-  const kurang = kurangTahap(JENIS_BUKTI_INVOICE_LOGISTIC, bukti, [
-    { nama: 'Kode shipment', terisi: kode.trim() !== '' },
-    { nama: 'Tanggal invoice logistic', terisi: tanggal !== '' },
-  ]);
-  const bolehLanjut = kurang.length === 0;
+  const total = tahap.totalPaymentLogistic;
 
   return (
     <section className="space-y-3">
-      <JudulSeksi
-        judul="Invoice Logistic"
-        keterangan="Nota dan pembayaran ongkos kirim shipment ini. Barang white label datang utuh dari vendor luar negeri, jadi yang dicatat di sini adalah logistiknya."
-      />
+      <JudulSeksi judul="Invoice Logistic" />
 
-      <div className="grid gap-3 sm:grid-cols-2">
+      <div className="grid gap-3 sm:grid-cols-3">
         <KolomTahap label="Kode Shipment Livou" terkunci={terkunci} teks={kode}>
           <Input
             aria-label="Kode shipment Livou"
@@ -1292,6 +2696,32 @@ function SeksiInvoiceLogistic({
             }
           />
         </KolomTahap>
+
+        {/*
+          Total Payment buat logistic (fany 2026-11-10) — sederet dengan Kode
+          Shipment + Tanggal, pola yang sama dengan Total Payment di Invoice
+          Product: kosong dibedakan dari 0, dan wajib buat Lanjut.
+        */}
+        <KolomTahap label="Total Payment (Rp)" terkunci={terkunci} teks={total !== undefined ? rupiah(total) : ''}>
+          <Input
+            type="number"
+            min={0}
+            step={1}
+            inputMode="numeric"
+            aria-label="Total payment logistic"
+            placeholder="—"
+            value={total !== undefined ? String(total) : ''}
+            onChange={(e) => {
+              const mentah = e.target.value.trim();
+              if (mentah === '') {
+                aksi?.ubahTahap(kartu, 'totalPaymentLogistic', undefined);
+                return;
+              }
+              const n = Number(mentah);
+              if (Number.isFinite(n) && n >= 0) aksi?.ubahTahap(kartu, 'totalPaymentLogistic', n);
+            }}
+          />
+        </KolomTahap>
       </div>
 
       <div className="grid gap-3 sm:grid-cols-2">
@@ -1300,7 +2730,6 @@ function SeksiInvoiceLogistic({
             key={j.id}
             jenis={j.id}
             judul={j.judul}
-            keterangan={j.keterangan}
             terima={j.terima}
             sudahAda={(bukti[j.id]?.length ?? 0) > 0}
             berkas={bukti[j.id] ?? []}
@@ -1310,24 +2739,6 @@ function SeksiInvoiceLogistic({
           />
         ))}
       </div>
-
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3">
-        <div className="min-w-[240px] flex-1 space-y-1">
-          <div className="text-xs font-medium">Kelengkapan stage ini</div>
-          <p className="text-xs text-muted-foreground">
-            {terkunci
-              ? 'Data ini sudah lewat tahapnya dan tidak bisa diubah lagi.'
-              : bolehLanjut
-                ? `Invoice logistic lengkap (${ringkas.terisi}/${ringkas.total} bukti). Kartu boleh masuk ${tujuan?.label ?? 'stage berikutnya'}.`
-                : `Belum lengkap: ${kurang.join(', ')}.`}
-          </p>
-        </div>
-        {!terkunci && (
-          <Button disabled={!bolehLanjut} onClick={() => aksi?.lanjutStage(kartu)}>
-            Lanjut ke {tujuan?.label ?? 'stage berikutnya'}
-          </Button>
-        )}
-      </div>
     </section>
   );
 }
@@ -1336,7 +2747,6 @@ function SeksiInvoiceProduct({
   kartu,
   bukti,
   terkunci,
-  tujuan,
   aksi,
 }: {
   kartu: KartuPdff;
@@ -1346,40 +2756,29 @@ function SeksiInvoiceProduct({
   aksi?: AksiStage;
 }) {
   const tahap = kartu.tahapAkhir ?? {};
-  const kode = tahap.kodeShipmentLivou ?? '';
   const tanggal = tahap.dateInvoiceProduct ?? '';
   const flow = tahap.flowTransaction ?? '';
   const solusi = tahap.solution ?? '';
+  const total = tahap.totalPaymentProduct;
+  const tanggalPayment = tahap.datePaymentProduct ?? '';
+  // Solution + Log Solution cuma muncul kalau ada masalah (fany 2026-11-10):
+  // toggle dicentang, atau sudah pernah diisi. Kalau tidak ada masalah,
+  // dropdown "Belum dipilih" yang selalu tampil cuma jadi noise di layar.
+  const adaMasalah =
+    tahap.adaMasalahInvoiceProduct === true ||
+    solusi !== '' ||
+    (tahap.logSolution ?? '').trim() !== '';
 
   // Daftar bukti mengikuti jalur yang dipilih. Tanpa jalur, bukti ketiganya
   // belum diketahui — jadi yang dituntut baru invoice-nya saja, bukan bukti
   // yang mungkin bukan milik kartu ini.
   const jenis = jenisBuktiTahap('invoice-product', flow);
-  const ringkas = ringkasTahapBukti(bukti, 'invoice-product', flow);
-  const kurang = kurangTahap(jenis, bukti, [
-    { nama: 'Kode shipment', terisi: kode.trim() !== '' },
-    { nama: 'Tanggal invoice product', terisi: tanggal !== '' },
-    { nama: 'Flow transaksi', terisi: flow !== '' },
-  ]);
-  const bolehLanjut = kurang.length === 0;
 
   return (
     <section className="space-y-3">
-      <JudulSeksi
-        judul="Invoice Product"
-        keterangan="Invoice produk, plus ke mana barangnya dibayar. Pilihan flow menentukan bukti mana yang wajib diunggah."
-      />
+      <JudulSeksi judul="Invoice Product" />
 
       <div className="grid gap-3 sm:grid-cols-2">
-        <KolomTahap label="Kode Shipment Livou" terkunci={terkunci} teks={kode}>
-          <Input
-            aria-label="Kode shipment Livou"
-            placeholder="SH-CN-2609-002"
-            value={kode}
-            onChange={(e) => aksi?.ubahTahap(kartu, 'kodeShipmentLivou', e.target.value)}
-          />
-        </KolomTahap>
-
         <KolomTahap label="Tanggal Invoice Product" terkunci={terkunci} teks={tanggal}>
           <Input
             type="date"
@@ -1417,29 +2816,100 @@ function SeksiInvoiceProduct({
           </Select>
         </KolomTahap>
 
-        <KolomTahap label="Solution" terkunci={terkunci} teks={labelDari(SOLUSI, solusi)}>
-          <Select
-            value={solusi || NONE_TAHAP}
-            onValueChange={(v) =>
-              aksi?.ubahTahap(kartu, 'solution', v === NONE_TAHAP ? undefined : String(v))
+        <KolomTahap label="Total Payment (Rp)" terkunci={terkunci} teks={total !== undefined ? rupiah(total) : ''}>
+          <Input
+            type="number"
+            min={0}
+            step={1}
+            inputMode="numeric"
+            aria-label="Total payment"
+            placeholder="—"
+            value={total !== undefined ? String(total) : ''}
+            onChange={(e) => {
+              const mentah = e.target.value.trim();
+              // Kosong DIBEDAKAN dari 0, sama seperti input Jumlah Upload POS:
+              // kotak yang dikosongkan berarti "belum diisi", angka 0 berarti
+              // sudah diisi dan totalnya memang nol.
+              if (mentah === '') {
+                aksi?.ubahTahap(kartu, 'totalPaymentProduct', undefined);
+                return;
+              }
+              const n = Number(mentah);
+              if (Number.isFinite(n) && n >= 0) aksi?.ubahTahap(kartu, 'totalPaymentProduct', n);
+            }}
+          />
+        </KolomTahap>
+
+        <KolomTahap label="Tanggal Payment" terkunci={terkunci} teks={tanggalPayment}>
+          <Input
+            type="date"
+            aria-label="Tanggal payment"
+            value={tanggalPayment}
+            onChange={(e) =>
+              aksi?.ubahTahap(kartu, 'datePaymentProduct', e.target.value || undefined)
             }
-          >
-            <SelectTrigger aria-label="Solution" className="w-full">
-              <SelectValue>
-                {(v: string) => (v === NONE_TAHAP ? 'Belum dipilih' : labelDari(SOLUSI, v))}
-              </SelectValue>
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={NONE_TAHAP}>Belum dipilih</SelectItem>
-              {SOLUSI.map((s) => (
-                <SelectItem key={s.value} value={s.value}>
-                  {s.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          />
         </KolomTahap>
       </div>
+
+      {/* Toggle "Ada masalah" (fany 2026-11-10): Solution + Log Solution cuma
+          muncul kalau ada masalah yang perlu diputuskan. `undefined` berarti
+          toggle dimatikan — kuncinya dihapus, bukan diisi `false`. Toggle-nya
+          cuma tampil di stage sekarang (`aksi` ada): di tampilan riwayat
+          `aksi` sudah undefined, jadi yang tampil di sana hanya Solution +
+          Log yang sudah tercatat — lewat `adaMasalah` di bawah. */}
+      {aksi && (
+        <label className="flex cursor-pointer items-center gap-2 text-sm">
+          <Checkbox
+            checked={tahap.adaMasalahInvoiceProduct === true}
+            disabled={terkunci}
+            onCheckedChange={(v) =>
+              aksi?.ubahTahap(kartu, 'adaMasalahInvoiceProduct', v === true ? true : undefined)
+            }
+          />
+          Ada masalah dengan invoice ini
+        </label>
+      )}
+
+      {adaMasalah && (
+        <div className="grid gap-3 sm:grid-cols-2">
+          <KolomTahap label="Solution" terkunci={terkunci} teks={labelDari(SOLUSI, solusi)}>
+            <Select
+              value={solusi || NONE_TAHAP}
+              onValueChange={(v) =>
+                aksi?.ubahTahap(kartu, 'solution', v === NONE_TAHAP ? undefined : String(v))
+              }
+            >
+              <SelectTrigger aria-label="Solution" className="w-full">
+                <SelectValue>
+                  {(v: string) => (v === NONE_TAHAP ? 'Belum dipilih' : labelDari(SOLUSI, v))}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={NONE_TAHAP}>Belum dipilih</SelectItem>
+                {SOLUSI.map((s) => (
+                  <SelectItem key={s.value} value={s.value}>
+                    {s.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </KolomTahap>
+
+          <div className="space-y-1.5">
+            <div className="text-xs font-medium text-muted-foreground">Log Solution</div>
+            <Textarea
+              aria-label="Log solution"
+              rows={2}
+              placeholder="Mis. total invoice selisih, dibayar menyusul minggu depan."
+              value={tahap.logSolution ?? ''}
+              onChange={(e) =>
+                aksi?.ubahTahap(kartu, 'logSolution', e.target.value || undefined)
+              }
+            />
+          </div>
+        </div>
+      )}
 
       {/* Bukti yang dirender mengikuti `jenis` di atas — SATU daftar, bukan dua
           blok yang masing-masing menyembunyikan diri. Kalau bloknya ditulis dua
@@ -1451,7 +2921,6 @@ function SeksiInvoiceProduct({
             key={j.id}
             jenis={j.id}
             judul={j.judul}
-            keterangan={j.keterangan}
             terima={j.terima}
             sudahAda={(bukti[j.id]?.length ?? 0) > 0}
             berkas={bukti[j.id] ?? []}
@@ -1461,24 +2930,6 @@ function SeksiInvoiceProduct({
           />
         ))}
       </div>
-
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3">
-        <div className="min-w-[240px] flex-1 space-y-1">
-          <div className="text-xs font-medium">Kelengkapan stage ini</div>
-          <p className="text-xs text-muted-foreground">
-            {terkunci
-              ? 'Data ini sudah lewat tahapnya dan tidak bisa diubah lagi.'
-              : bolehLanjut
-                ? `Invoice product lengkap (${ringkas.terisi}/${ringkas.total} bukti). Kartu boleh masuk ${tujuan?.label ?? 'stage berikutnya'}.`
-                : `Belum lengkap: ${kurang.join(', ')}.`}
-          </p>
-        </div>
-        {!terkunci && (
-          <Button disabled={!bolehLanjut} onClick={() => aksi?.lanjutStage(kartu)}>
-            Lanjut ke {tujuan?.label ?? 'stage berikutnya'}
-          </Button>
-        )}
-      </div>
     </section>
   );
 }
@@ -1487,7 +2938,6 @@ function SeksiUpload({
   kartu,
   bukti,
   terkunci,
-  tujuan,
   aksi,
 }: {
   kartu: KartuPdff;
@@ -1499,26 +2949,28 @@ function SeksiUpload({
   const tahap = kartu.tahapAkhir ?? {};
   const jumlah = tahap.jumlahUploadPos;
   const terisi = jumlah !== undefined;
-  const ringkas = ringkasTahapBukti(bukti, 'upload');
-  const kurang = kurangTahap(JENIS_BUKTI_UPLOAD, bukti, [
-    // Yang dituntut TERISI, bukan lebih dari nol — lihat catatan di atas.
-    { nama: 'Jumlah upload POS', terisi },
-  ]);
-  const bolehLanjut = kurang.length === 0;
-  // Jumlah plan dipakai sebagai PEMBANDING di layar, bukan sebagai syarat:
-  // "98 dari 160 pcs" langsung terbaca, sedangkan "98" sendirian tidak
-  // memberi tahu apa pun. Angkanya dari `totalPcs()` yang sama dengan yang
-  // dipakai seluruh papan, jadi tidak ada angka kedua yang bisa berbeda.
-  const rencana = totalPcs(kartu);
+  const voucherId = tahap.voucherIdImportPos;
 
   return (
     <section className="space-y-3">
-      <JudulSeksi
-        judul="Upload"
-        keterangan="Produk sudah tayang di marketplace dan sudah masuk POS. Angka dan dua bukti di bawah mengukur hal yang berbeda."
-      />
+      <JudulSeksi judul="Upload" />
 
       <div className="grid gap-3 sm:grid-cols-2">
+        {/*
+          Voucher ID dari import POS (fany 2026-11-10) — di kiri Jumlah Upload
+          POS. Referensi saja, bukan syarat lanjut: gerbang Upload tetap jumlah
+          pcs + dua bukti, jadi field ini tidak masuk `kurangTahap`.
+        */}
+        <KolomTahap label="Voucher ID import POS" terkunci={terkunci} teks={voucherId ?? ''}>
+          <Input
+            aria-label="Voucher ID import POS"
+            placeholder="—"
+            value={voucherId ?? ''}
+            onChange={(e) =>
+              aksi?.ubahTahap(kartu, 'voucherIdImportPos', e.target.value || undefined)
+            }
+          />
+        </KolomTahap>
         <KolomTahap
           label="Jumlah Upload POS (pcs)"
           terkunci={terkunci}
@@ -1546,10 +2998,6 @@ function SeksiUpload({
                 if (Number.isFinite(n) && n >= 0) aksi?.ubahTahap(kartu, 'jumlahUploadPos', n);
               }}
             />
-            <p className="text-xs text-muted-foreground">
-              Berapa pcs yang sudah masuk POS — bukan jumlah berkas. Plan kartu ini{' '}
-              {rencana} pcs.
-            </p>
           </div>
         </KolomTahap>
       </div>
@@ -1560,7 +3008,6 @@ function SeksiUpload({
             key={j.id}
             judul={j.judul}
             jenis={j.id}
-            keterangan={j.keterangan}
             terima={j.terima}
             sudahAda={(bukti[j.id]?.length ?? 0) > 0}
             berkas={bukti[j.id] ?? []}
@@ -1570,170 +3017,132 @@ function SeksiUpload({
           />
         ))}
       </div>
-
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3">
-        <div className="min-w-[240px] flex-1 space-y-1">
-          <div className="text-xs font-medium">Kelengkapan stage ini</div>
-          <p className="text-xs text-muted-foreground">
-            {terkunci
-              ? 'Data ini sudah lewat tahapnya dan tidak bisa diubah lagi.'
-              : bolehLanjut
-                ? `Upload lengkap (${ringkas.terisi}/${ringkas.total} bukti). Kartu boleh masuk ${tujuan?.label ?? 'stage berikutnya'}.`
-                : `Belum lengkap: ${kurang.join(', ')}.`}
-          </p>
-        </div>
-        {!terkunci && (
-          <Button disabled={!bolehLanjut} onClick={() => aksi?.lanjutStage(kartu)}>
-            Lanjut ke {tujuan?.label ?? 'stage berikutnya'}
-          </Button>
-        )}
-      </div>
     </section>
   );
 }
 
 /**
- * Stage penutup: daftar temuan dari seluruh tahap sebelumnya.
+ * Stage penutup: upload screenshot mutasi rekening — dan hanya itu.
  *
- * Bukan sekadar halaman ringkasan — ini satu-satunya tempat yang boleh menahan
- * kartu karena kesalahan yang terjadi di stage LAIN. Keputusan pemilik: kalau
- * ada selisih, kartu tetap nyangkut di sini, dan yang bisa dilanjutkan cuma
- * kartu yang temuannya sudah ditutup. Karena itu tombolnya tidak disembunyikan
- * saat masih ada temuan — ia ditampilkan MATI, supaya terbaca "belum boleh",
- * bukan "tidak ada tombolnya".
- *
- * Temuan tertutup TETAP tampil dengan statusnya, sesuai keputusan pemilik:
- * riwayatnya harus terlihat, supaya "tidak pernah ada masalah" bisa dibedakan
- * dari "masalahnya sudah selesai".
+ * Dulu stage ini menampilkan daftar temuan dari seluruh tahap sebelumnya
+ * (fany 2026-11-10: dihapus): logikanya, kartu tidak bisa sampai ke sini
+ * tanpa menyelesaikan stage sebelumnya, karena tiap stage punya gerbangnya
+ * sendiri — jadi tidak ada yang perlu diperiksa lagi di sini. Yang tersisa
+ * adalah bukti mutasi rekening, dan bukti itulah yang menahan kartu sampai
+ * diunggah (tombol Selesaikan validasi di bawah panel).
  */
+// ===== Stage Finance Validate =====
+//
+// Validasi mutasi lawan invoice — jadi detail invoice-nya harus bisa dibuka
+// dari sini, tanpa balik ke stage invoice dulu (fany 2026-11-10).
+//
+// Baris invoice di ATAS kotak mutasi: kotak mutasi adalah kerjaan stage ini,
+// baris invoice adalah acuannya. Production cuma satu baris (Invoice
+// Product); White Label dua baris (Invoice Logistic + Invoice Product),
+// sama seperti tabel HPP-nya. Total payment tampil sekilas di barisnya,
+// supaya mutasi bisa dibandingkan tanpa membuka detail dulu.
+//
+// Diklik, barisnya geser jadi tampilan detail (pola Ganti Layar yang sama
+// seperti detail receipt dan detail payment HPP — 280ms, transform saja).
+// Kotak mutasi TIDAK ikut geser: ia yang sedang divalidasi, jadi harus tetap
+// kelihatan saat detail invoice dibuka. Detailnya baca saja — ngeditnya tetap
+// di stage invoice-nya.
 function SeksiFinanceValidate({
   kartu,
   sumber,
   bukti,
-  tertutup,
-  terima,
-  barisHpp,
-  tujuan,
+  terkunci,
   aksi,
 }: {
   kartu: KartuPdff;
+  /** Papan tempat kartu ini dibuka — penentu baris invoice yang tampil. */
   sumber: SumberPapan;
-  /** Bukti SEMUA tahap kartu ini, sudah digabung pemanggil. */
+  /** Bukti tahap akhir kartu ini — store `buktiTahap`, tempat SS mutasi disimpan. */
   bukti: Record<string, BerkasBukti[]>;
-  /** Id temuan yang sudah ditutup. */
-  tertutup: string[];
-  terima: BarisTerima[];
-  barisHpp: readonly BarisShipmentRingkas[];
-  tujuan?: StagePapan;
+  /** Data stage ini sudah terkunci: bukti tidak bisa ditambah/dihapus. */
+  terkunci?: boolean;
   aksi?: AksiStage;
 }) {
-  const temuan = temuanKartu(kartu, {
-    sumber,
-    bukti,
-    ditutup: tertutup,
-    terima,
-    barisHpp,
-  });
-  const terbuka = temuan.filter((t) => t.status === 'terbuka');
-  const bolehLanjut = terbuka.length === 0;
+  // Detail invoice yang sedang dibuka: `null` = daftar baris invoice.
+  const [detail, setDetail] = useState<JenisDetailPayment | null>(null);
 
-  let status: string;
-  if (temuan.length === 0) {
-    status = 'Tidak ada temuan. Kartu boleh lanjut.';
-  } else if (bolehLanjut) {
-    status = `Semua ${temuan.length} temuan sudah ditutup. Kartu boleh lanjut.`;
-  } else {
-    status = `Masih ada ${terbuka.length} temuan belum ditutup: ${terbuka
-      .map((t) => t.label)
-      .join(', ')}.`;
-  }
+  const tahap = kartu.tahapAkhir ?? {};
+  const entri: { jenis: JenisDetailPayment; label: string; total: number | undefined }[] =
+    sumber === 'whitelabel'
+      ? [
+          { jenis: 'logistic', label: 'Invoice Logistic', total: tahap.totalPaymentLogistic },
+          { jenis: 'product', label: 'Invoice Product', total: tahap.totalPaymentProduct },
+        ]
+      : [{ jenis: 'product', label: 'Invoice Product', total: tahap.totalPaymentProduct }];
 
   return (
     <section className="space-y-3">
-      <JudulSeksi
-        judul="Finance Validate"
-        keterangan="Stage penutup. Kartu tidak pernah mundur, dan baru boleh lanjut setelah semua temuannya ditutup."
-      />
+      <JudulSeksi judul="Finance Validate" />
 
-      <div className="space-y-2">
-        <div className="flex items-center justify-between gap-3">
-          <div className="text-xs font-medium">
-            Daftar temuan ({terbuka.length} terbuka dari {temuan.length})
-          </div>
-          {terbuka.length > 0 && (
-            <span
-              className={cn(
-                badgeVariants({ variant: 'destructive' }),
-                'border-transparent px-2 py-0.5 text-[11px]'
-              )}
-            >
-              Kartu tertahan
-            </span>
-          )}
-        </div>
-
-        {temuan.length === 0 ? (
-          <div className="rounded-lg border border-dashed p-4 text-center text-xs text-muted-foreground">
-            Tidak ada temuan dari tahap sebelumnya.
-          </div>
-        ) : (
-          <ul className="space-y-2">
-            {temuan.map((t) => (
-              <li
-                key={t.id}
-                data-temuan={t.id}
-                data-status={t.status}
-                className="flex flex-wrap items-start justify-between gap-3 rounded-lg border p-3"
-              >
-                <div className="min-w-0 flex-1 space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-medium">{t.label}</span>
-                    <span
-                      className={cn(
-                        badgeVariants({ variant: 'outline' }),
-                        'px-2 py-0 text-[11px] font-normal'
-                      )}
-                    >
-                      {labelStageAsal(t.stage)}
+      {/* Daftar baris invoice ⇄ detail invoice yang dipilih. */}
+      <div className="overflow-hidden">
+        <div
+          className="flex w-[200%] transition-transform duration-280 ease-[cubic-bezier(0.22,1,0.36,1)]"
+          style={{ transform: detail ? 'translateX(-50%)' : 'translateX(0)' }}
+        >
+          {/* Layar 1: baris invoice. */}
+          <div className="w-1/2 shrink-0 pr-px">
+            <div className="overflow-hidden rounded-lg border">
+              {entri.map((e) => (
+                <div
+                  key={e.jenis}
+                  tabIndex={0}
+                  onClick={() => setDetail(e.jenis)}
+                  onKeyDown={(ev) => {
+                    if (ev.key === 'Enter' || ev.key === ' ') {
+                      ev.preventDefault();
+                      setDetail(e.jenis);
+                    }
+                  }}
+                  className="flex cursor-pointer items-center justify-between gap-2 border-b px-3 py-2 text-sm last:border-b-0 hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                >
+                  <span className="font-medium">{e.label}</span>
+                  <span className="flex items-center gap-2 text-muted-foreground">
+                    <span className="tabular-nums">
+                      {e.total !== undefined ? rupiah(e.total) : '—'}
                     </span>
-                  </div>
-                  <p className="text-xs text-muted-foreground">{t.detail}</p>
-                </div>
-
-                {t.status === 'terbuka' ? (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    data-tutup-temuan={t.id}
-                    onClick={() => aksi?.tutupTemuan(kartu, t.id)}
-                  >
-                    Tutup temuan
-                  </Button>
-                ) : (
-                  <span
-                    className={cn(
-                      badgeVariants({ variant: 'secondary' }),
-                      'border-transparent px-2 py-0.5 text-[11px]',
-                      'bg-green-100 text-green-800 dark:bg-green-950 dark:text-green-300'
-                    )}
-                  >
-                    Tertutup
+                    <ChevronRight className="size-4" />
                   </span>
-                )}
-              </li>
-            ))}
-          </ul>
-        )}
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Layar 2: detail invoice yang dipilih. */}
+          <div className="w-1/2 shrink-0 pl-px">
+            {detail && (
+              <DetailPayment
+                kartu={kartu}
+                bukti={bukti}
+                jenis={detail}
+                judul={detail === 'product' ? 'Invoice Product' : 'Invoice Logistic'}
+                kembaliLabel="Kembali ke Finance Validate"
+                kembali={() => setDetail(null)}
+              />
+            )}
+          </div>
+        </div>
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3">
-        <div className="min-w-[240px] flex-1 space-y-1">
-          <div className="text-xs font-medium">Kelengkapan stage ini</div>
-          <p className="text-xs text-muted-foreground">{status}</p>
-        </div>
-        <Button disabled={!bolehLanjut} onClick={() => aksi?.lanjutStage(kartu)}>
-          {tujuan ? `Lanjut ke ${tujuan.label}` : 'Selesaikan validasi'}
-        </Button>
+      <div className="grid gap-3 sm:grid-cols-2">
+        {JENIS_BUKTI_FINANCE_VALIDATE.map((j) => (
+          <KotakBukti
+            key={j.id}
+            jenis={j.id}
+            judul={j.judul}
+            terima={j.terima}
+            sudahAda={(bukti[j.id]?.length ?? 0) > 0}
+            berkas={bukti[j.id] ?? []}
+            terkunci={terkunci ?? false}
+            aksi={aksi}
+            kartu={kartu}
+          />
+        ))}
       </div>
     </section>
   );
@@ -1862,7 +3271,6 @@ function formatWaktu(iso: string): string {
 export function KotakBukti({
   jenis,
   judul,
-  keterangan,
   terima,
   sudahAda,
   berkas,
@@ -1872,7 +3280,6 @@ export function KotakBukti({
 }: {
   jenis: string;
   judul: string;
-  keterangan: string;
   terima: string;
   sudahAda: boolean;
   berkas: BerkasBukti[];
@@ -1910,7 +3317,6 @@ export function KotakBukti({
         )}
         <div className="min-w-0 flex-1">
           <div className="text-sm font-medium">{judul}</div>
-          <div className="text-xs text-muted-foreground">{keterangan}</div>
         </div>
       </div>
 
@@ -1972,11 +3378,7 @@ export function KotakBukti({
           `disabled` harus dipasang pada INPUT-nya, bukan pada Button — kalau
           Button yang dinonaktifkan, klik tetap diteruskan ke input dan
           berkas kedua lolos masuk tanpa terlihat. */}
-      {terkunci ? (
-        <p className="text-xs text-muted-foreground">
-          Bukti ini sudah tercatat dan tidak bisa diubah.
-        </p>
-      ) : (
+      {!terkunci && (
         <Button
           variant={sudahAda ? 'outline' : 'secondary'}
           size="sm"
@@ -2027,13 +3429,262 @@ const LABEL_STATUS_TERIMA: Record<Kedatangan['status'], string> = {
   final: 'Tersimpan',
 };
 
+/**
+ * Detail satu receipt Riwayat Kedatangan (varian Ganti Layar, pilihan fany
+ * 2026-10-30 — dipromosikan dari prototipe `/prototypes/riwayat-kedatangan`):
+ * fakta + tabel per varian + ringkasan + bukti terima. Isinya SAMA dengan
+ * `IsiDetail` prototipe; yang berbeda hanya sumber datanya (kedatangan
+ * kartu ini, bukan data contoh).
+ */
+function DetailReceipt({
+  kartu,
+  receipt,
+  kedatangan,
+  planTotal,
+  buktiKartu = {},
+}: {
+  kartu: KartuPdff;
+  receipt: Kedatangan;
+  /** Semua kedatangan kartu ini — dipakai menghitung sisa setelah receipt ini. */
+  kedatangan: Kedatangan[];
+  planTotal: number;
+  /** Bukti per kartu (store `buktiReceive`) — dipakai mencari berkas asli
+      tiap bukti receipt berdasarkan nama, supaya fotonya bisa ditampilkan
+      dan dibuka. */
+  buktiKartu?: Record<string, BerkasBukti[]>;
+}) {
+  // Gambar yang sedang dibuka sebagai popup (fany 2026-11-04).
+  const [gambarDibuka, setGambarDibuka] = useState<BerkasBukti | null>(null);
+  const varian = barisVarian(kartu);
+  const baris = Object.entries(receipt.datang).map(([kunci, datang]) => {
+    const v = varian.find((b) => b.kunci === kunci);
+    const [kode, ukuran] = kunci.split('|');
+    return {
+      warna: v?.warna ?? kode ?? kunci,
+      ukuran: v?.ukuran ?? ukuran ?? '',
+      plan: v?.qty ?? 0,
+      datang,
+      masuk: masukStokKedatangan(receipt, kunci),
+    };
+  });
+  const totalDatang = baris.reduce((s, b) => s + b.datang, 0);
+  const totalMasuk = baris.reduce((s, b) => s + b.masuk, 0);
+  // Total Cut Qty = jumlah Plan Qty baris-baris receipt ini — sama seperti
+  // kolom Cut Qty di tabel Color & Size yang menampilkan Plan Qty
+  // (keputusan pemilik 2026-10-27); fany 2026-11-04 minta kolomnya juga
+  // ditambah di detail receipt, totalnya ikut di baris ringkasan.
+  const totalCut = baris.reduce((s, b) => s + b.plan, 0);
+  // Sisa setelah receipt ini: plan − masuk kumulatif receipt final sampai
+  // urut ini. Draft tidak ikut — sama seperti `ringkasTerima`.
+  const masukKumulatif = [...kedatangan]
+    .filter((k) => k.status === 'final' && k.urut <= receipt.urut)
+    .reduce(
+      (s, k) =>
+        s +
+        Object.keys(k.datang).reduce((a, kunci) => a + masukStokKedatangan(k, kunci), 0),
+      0
+    );
+  const sisaSetelah = Math.max(0, planTotal - masukKumulatif);
+  const bukti = receipt.bukti ?? [];
+  return (
+    <div className="space-y-4">
+      <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm sm:grid-cols-4">
+        <div>
+          <dt className="text-xs text-muted-foreground">Tanggal</dt>
+          <dd className="font-medium">{formatTanggal(receipt.tanggal)}</dd>
+        </div>
+        <div>
+          <dt className="text-xs text-muted-foreground">Lokasi</dt>
+          <dd className="font-medium">{labelDari(LOKASI_TERIMA, receipt.lokasi)}</dd>
+        </div>
+        <div>
+          <dt className="text-xs text-muted-foreground">Dicatat Oleh</dt>
+          <dd className="font-medium">{receipt.dicatatOleh || '—'}</dd>
+        </div>
+        <div>
+          <dt className="text-xs text-muted-foreground">Status</dt>
+          <dd>
+            <span
+              className={cn(
+                'rounded-full px-2 py-0.5 text-[11px] font-semibold',
+                receipt.status === 'draft'
+                  ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
+                  : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+              )}
+            >
+              {LABEL_STATUS_TERIMA[receipt.status]}
+            </span>
+          </dd>
+        </div>
+      </dl>
+
+      <div className="overflow-hidden rounded-lg border">
+        <Table>
+          <TableHeader>
+            <TableRow className="bg-muted/50 hover:bg-muted/50">
+              <TableHead className="text-xs">Warna</TableHead>
+              <TableHead className="w-14 text-xs">Size</TableHead>
+              <TableHead className="text-right text-xs">Plan Qty</TableHead>
+              {/* Kolom Cut Qty (fany 2026-11-04): di kanan Plan Qty, isinya
+                  MENAMPILKAN Plan Qty — sama persis seperti kolom Cut Qty di
+                  tabel Color & Size di atas (keputusan pemilik 2026-10-27):
+                  tabel ini hanya cermin rencana, bukan angka tercatat. */}
+              <TableHead className="text-right text-xs">Cut Qty</TableHead>
+              <TableHead className="text-right text-xs">Datang</TableHead>
+              <TableHead className="text-right text-xs">Masuk Stok</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {baris.map((b) => (
+              <TableRow key={`${b.warna}-${b.ukuran}`}>
+                <TableCell className="px-3 py-2 text-xs">{b.warna}</TableCell>
+                <TableCell className="px-3 py-2 text-xs text-muted-foreground">
+                  {b.ukuran}
+                </TableCell>
+                <TableCell className="px-3 py-2 text-right text-xs tabular-nums">
+                  {b.plan} pcs
+                </TableCell>
+                <TableCell className="px-3 py-2 text-right text-xs tabular-nums">
+                  {b.plan} pcs
+                </TableCell>
+                <TableCell className="px-3 py-2 text-right text-xs tabular-nums">
+                  {b.datang} pcs
+                </TableCell>
+                <TableCell className="px-3 py-2 text-right text-xs font-semibold tabular-nums">
+                  {b.masuk} pcs
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </div>
+
+      <div className="flex items-center justify-between text-sm">
+        <span className="text-xs text-muted-foreground">
+          {baris.length} variation rows
+        </span>
+        <span className="font-semibold tabular-nums">
+          Cut {totalCut} pcs • Datang {totalDatang} pcs • Masuk Stok {totalMasuk} pcs • Sisa setelah ini{' '}
+          {sisaSetelah} pcs
+        </span>
+      </div>
+
+      <div>
+        <h4 className="mb-2 text-sm font-semibold">Bukti Terima</h4>
+        {bukti.length === 0 ? (
+          <div className="rounded-lg border border-dashed p-4 text-center text-sm text-muted-foreground">
+            Belum ada bukti
+          </div>
+        ) : (
+          <ul className="space-y-2">
+            {bukti.map((b) => {
+              // Varian C (fany 2026-11-04): baris tetap seperti semula,
+              // ditambah thumbnail KOTAK di kiri — fotonya bisa dilihat dan
+              // dibuka, bukan cuma nama berkas.
+              //
+              // Bukti receipt hanya menyimpan {jenis, nama}; berkas aslinya
+              // hidup di store per kartu (`buktiReceive`), jadi dicari
+              // berdasarkan nama. Kalau ketemu, thumbnail-nya foto asli dan
+              // barisnya bisa dibuka: GAMBAR dibuka sebagai popup di dalam
+              // aplikasi (fany 2026-11-04, "ga bsa pop up aja kah? daripada
+              // ke halaman baru"), PDF tetap dibuka di tab baru karena bukan
+              // gambar. Kalau tidak ketemu — mis. receipt contoh yang namanya
+              // ditulis tangan di data — tampil kotak pengganti (ikon gambar /
+              // ikon berkas) dan barisnya bukan tautan.
+              const berkas = Object.values(buktiKartu)
+                .flat()
+                .find((f) => f.nama === b.nama);
+              const adalahGambar = berkas
+                ? berkas.tipe.startsWith('image/')
+                : /\.(jpe?g|png|webp)$/i.test(b.nama);
+              const isi = (
+                <>
+                  {berkas && adalahGambar ? (
+                    <img
+                      src={berkas.url}
+                      alt={b.nama}
+                      className="size-12 shrink-0 rounded-md border object-cover"
+                    />
+                  ) : (
+                    <span className="flex size-12 shrink-0 items-center justify-center rounded-md border bg-muted/50">
+                      {adalahGambar ? (
+                        <IkonGambar className="size-5 text-muted-foreground" />
+                      ) : (
+                        <FileText className="size-5 text-muted-foreground" />
+                      )}
+                    </span>
+                  )}
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate font-medium">{b.nama}</span>
+                    <span className="block text-xs text-muted-foreground">{b.jenis}</span>
+                  </span>
+                  {berkas && <ChevronRight className="size-4 shrink-0 text-muted-foreground" />}
+                </>
+              );
+              return (
+                <li key={b.nama} className="rounded-lg border text-sm">
+                  {berkas && adalahGambar ? (
+                    <button
+                      type="button"
+                      onClick={() => setGambarDibuka(berkas)}
+                      className="flex w-full items-center gap-3 px-3 py-2 text-left"
+                    >
+                      {isi}
+                    </button>
+                  ) : berkas ? (
+                    <a
+                      href={berkas.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex items-center gap-3 px-3 py-2"
+                    >
+                      {isi}
+                    </a>
+                  ) : (
+                    <div className="flex items-center gap-3 px-3 py-2">{isi}</div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+
+      {/* Popup lihat gambar (fany 2026-11-04): fotonya dibuka sebagai popup
+          di dalam aplikasi, bukan halaman baru. Isinya sengaja cuma gambar —
+          mengikuti `PopupBuktiPasar`. Animasi dialog 300ms ease-out
+          scale-from-0.97, sama seperti dialog lain (ketentuan). */}
+      <Dialog
+        open={gambarDibuka !== null}
+        onOpenChange={(buka) => {
+          if (!buka) setGambarDibuka(null);
+        }}
+      >
+        <DialogContent
+          className="duration-300 ease-out sm:max-w-2xl"
+          style={{ '--tw-enter-scale': '0.97' } as CSSProperties}
+        >
+          <DialogTitle>{gambarDibuka?.nama ?? 'Bukti Terima'}</DialogTitle>
+          <DialogDescription>Bukti Terima</DialogDescription>
+          {gambarDibuka && (
+            <img
+              src={gambarDibuka.url}
+              alt={gambarDibuka.nama}
+              className="max-h-[70vh] w-full rounded-md border object-contain"
+            />
+          )}
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
+
 function SeksiReceive({
   kartu,
   sumber,
   ringkas,
   kedatangan,
   bukti,
-  tujuan,
   tahap,
   aksi,
 }: {
@@ -2053,13 +3704,28 @@ function SeksiReceive({
   const draft = kedatangan.find((k) => k.status === 'draft');
 
   const baris = barisPenerimaan(kartu, ringkas, draft);
-  const lengkap = baris.every((b) => b.sisa === 0);
+  // Gerbang Lanjut hanya menghitung receipt yang sudah TERSIMPAN (fany
+  // 2026-11-06): `baris` ikut draft supaya Sisa di tabel bergerak saat
+  // diketik, tapi tombol Lanjut tidak boleh kebuka sebelum draft-nya disimpan
+  // final. `ringkas` hanya menghitung receipt final. Gerbangnya sendiri kini
+  // dihitung di `IsiPopup` (`bolehLanjutChat`), dengan aturan yang sama —
+  // tombolnya menempel di bawah panel, bukan di sini.
+  const lengkap = ringkas.sisa === 0;
   const solusi = tahap.solution ?? '';
-  const logSolusi = (tahap.logSolution ?? '').trim();
-  const adaSolusi = solusi !== '' && logSolusi !== '';
-  const bolehLanjut = lengkap || adaSolusi;
 
   const [draftBaru, setDraftBaru] = useState(false);
+  // Detail receipt yang dipilih (varian Ganti Layar): `diDetail` menggeser
+  // track ke layar detail; receipt-nya disimpan supaya kembali tidak perlu
+  // memilih ulang.
+  const [receiptTerpilih, setReceiptTerpilih] = useState<Kedatangan | null>(null);
+  const [diDetail, setDiDetail] = useState(false);
+  const bukaDetail = (k: Kedatangan) => {
+    // Draft masih diketik di formulir di atas — detail hanya untuk receipt
+    // final yang sudah tersimpan.
+    if (k.status !== 'final') return;
+    setReceiptTerpilih(k);
+    setDiDetail(true);
+  };
   // Ditutup sendiri oleh yang memakainya. Dipisah dari `draftBaru` karena
   // formulirnya kini terbuka sejak awal: tanpa penanda ini, tombol silang
   // tidak bisa menutupnya — syarat "masih ada sisa" tetap benar, jadi
@@ -2091,26 +3757,21 @@ function SeksiReceive({
     lokasi: LOKASI_TERIMA[0].value,
     sumber: SUMBER_TERIMA[0].value,
     datang: {},
-    reject: {},
-    keterangan: '',
     dicatatOleh: '',
     status: 'draft',
   }));
 
-  const jenisBukti = JENIS_BUKTI_RECEIVE.filter(
-    (j) => j.id !== 'surat-jalan' || sumber === 'whitelabel'
-  );
+  // Surat Jalan DITAMPILKAN untuk kedua papan (fany 2026-11-04): kotak
+  // unggahnya duduk di kanan Bukti Terima, supaya surat jalan vendor bisa
+  // diunggah saat mencatat kedatangan — bukan hanya dilihat di riwayat.
+  // Dulu disembunyikan di Production karena dasar kesesuaiannya hasil
+  // cutting, bukan surat jalan; tapi berkasnya tetap perlu diunggah, dan
+  // bagian Bukti Terima di riwayat sudah menampilkan jenis ini.
+  const jenisBukti = JENIS_BUKTI_RECEIVE;
 
   return (
     <section className="space-y-4">
-      <JudulSeksi
-        judul="Penerimaan Barang"
-        keterangan={
-          sumber === 'whitelabel'
-            ? 'Barang datang dari vendor luar negeri. Kesesuaiannya diukur terhadap surat jalan — papan ini tidak punya Cutting.'
-            : 'Barang datang dari hasil cutting. Kesesuaiannya diukur terhadap hasil cutting, bukan surat jalan.'
-        }
-      />
+      <JudulSeksi judul="Penerimaan Barang" />
 
       {/* Empat kartu angka. Susunannya mengikuti mockup: Plan → Masuk Stok →
           Sisa → Kedatangan. Yang dibaca lebih dulu adalah "berapa yang
@@ -2145,7 +3806,12 @@ function SeksiReceive({
           karena sudah penuh, maupun karena yang memakainya menutupnya sendiri.
           Menekannya membuka kembali yang tadi ditutup, bukan membuat formulir
           kedua: isian yang belum disimpan tidak boleh hilang karena satu klik
-          yang tidak sengaja. */}
+          yang tidak sengaja.
+          
+          Di tampilan RIWAYAT (stage Receive sudah lewat) tombol ini
+          DIHILANGKAN seluruhnya (fany 2026-11-04): tidak ada lagi yang perlu
+          dicatat, kedatangannya cukup dilihat di Riwayat Kedatangan di bawah.
+          `aksi` sudah undefined di tampilan itu (aksiReceive). */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <span className="text-xs text-muted-foreground">
@@ -2159,7 +3825,7 @@ function SeksiReceive({
             </span>
           )}
         </div>
-        {!terbuka && (
+        {aksi && !terbuka && (
           <Button
             onClick={() => {
               setFormDitutup(false);
@@ -2177,9 +3843,10 @@ function SeksiReceive({
         )}
       </div>
 
-      {/* Formulir penerimaan — hanya saat terbuka. Semua isiannya masuk ke
-          `form` lokal dan baru naik ke papan saat tombol Simpan ditekan. */}
-      {terbuka && (
+      {/* Formulir penerimaan — hanya saat terbuka, dan hanya saat stage ini
+          memang sedang berjalan (bukan tampilan riwayat): lihat catatan di
+          tombol catat di atas. */}
+      {aksi && terbuka && (
         <div className="space-y-3 rounded-lg border-2 border-blue-200 p-3 dark:border-blue-900">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
@@ -2212,7 +3879,7 @@ function SeksiReceive({
             </Button>
           </div>
 
-          <div className="grid gap-3 sm:grid-cols-3">
+          <div className="grid gap-3 sm:grid-cols-2">
             <div className="space-y-1.5">
               <div className="text-xs font-medium text-muted-foreground">Tanggal Datang</div>
               <Input
@@ -2227,54 +3894,20 @@ function SeksiReceive({
               />
             </div>
 
+            {/*
+              Lokasi Terima BUKAN pilihan: satu-satunya gudang yang ada adalah
+              Gudang (Livou HQ Office) — belum ada gudang lain (keputusan
+              pemilik 2026-10-27). Ditampilkan sebagai teks tetap, bukan
+              dropdown, supaya tidak terlihat seperti ada pilihan lain.
+              Field "Ke Mana Barangnya" DIHAPUS di ronde yang sama: barang
+              yang datang tidak mungkin langsung ke pembeli, pasti masuk stok
+              gudang — `sumber` di data selalu 'stok'.
+            */}
             <div className="space-y-1.5">
               <div className="text-xs font-medium text-muted-foreground">Lokasi Terima</div>
-              <Select
-                value={draft?.lokasi ?? form.lokasi}
-                onValueChange={(v) => {
-                  const nilai = String(v);
-                  if (draft) aksi?.simpanKedatangan(kartu, { ...draft, lokasi: nilai });
-                  else setForm((f) => ({ ...f, lokasi: nilai }));
-                }}
-              >
-                <SelectTrigger aria-label="Lokasi terima" className="w-full">
-                  <SelectValue>
-                    {(v: string) => labelDari(LOKASI_TERIMA, v)}
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectContent>
-                  {LOKASI_TERIMA.map((l) => (
-                    <SelectItem key={l.value} value={l.value}>
-                      {l.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-
-            <div className="space-y-1.5">
-              <div className="text-xs font-medium text-muted-foreground">Ke Mana Barangnya</div>
-              <Select
-                value={draft?.sumber ?? form.sumber}
-                onValueChange={(v) => {
-                  const nilai = String(v);
-                  if (draft) aksi?.simpanKedatangan(kartu, { ...draft, sumber: nilai });
-                  else setForm((f) => ({ ...f, sumber: nilai }));
-                }}
-              >
-                <SelectTrigger aria-label="Ke mana barangnya" className="w-full">
-                  <SelectValue>
-                    {(v: string) => labelDari(SUMBER_TERIMA, v)}
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectContent>
-                  {SUMBER_TERIMA.map((s) => (
-                    <SelectItem key={s.value} value={s.value}>
-                      {s.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <div className="flex h-9 items-center rounded-md border bg-muted/30 px-3 text-sm">
+                Gudang (Livou HQ Office)
+              </div>
             </div>
           </div>
 
@@ -2282,40 +3915,21 @@ function SeksiReceive({
             baris={baris}
             sumber={sumber}
             datang={draft?.datang ?? form.datang}
-            reject={draft?.reject ?? form.reject}
-            onUbah={(kunci, kolom, nilai) => {
+            onUbah={(kunci, nilai) => {
               // Dua jalur tulis yang sengaja dipisah: begitu draft-nya ada di
               // papan, tiap ketikan langsung naik ke sana — supaya angka di
               // empat kartu atas ikut bergerak saat diketik. Sebelum ada
               // draft, ketikannya masih di komponen ini, dan draft-nya baru
               // lahir saat Simpan Draft ditekan.
               const dasar: Kedatangan = draft ?? form;
-              const isi = { ...(kolom === 'datang' ? dasar.datang : dasar.reject) };
+              const isi = { ...dasar.datang };
               if (nilai === undefined) delete isi[kunci];
               else isi[kunci] = nilai;
-              const baru =
-                kolom === 'datang' ? { ...dasar, datang: isi } : { ...dasar, reject: isi };
+              const baru = { ...dasar, datang: isi };
               if (draft) aksi?.simpanKedatangan(kartu, baru);
               else setForm(baru);
             }}
           />
-
-          <div className="space-y-1.5">
-            <div className="text-xs font-medium text-muted-foreground">
-              Keterangan Reject <span className="font-normal">(opsional)</span>
-            </div>
-            <Textarea
-              aria-label="Keterangan reject"
-              rows={2}
-              placeholder="Mis. dua pcs jahitan miring, dikembalikan ke konveksi."
-              value={draft?.keterangan ?? form.keterangan}
-              onChange={(e) => {
-                const v = e.target.value;
-                if (draft) aksi?.simpanKedatangan(kartu, { ...draft, keterangan: v });
-                else setForm((f) => ({ ...f, keterangan: v }));
-              }}
-            />
-          </div>
 
           {/* Bukti penerimaan. Memakai KotakBukti yang sama dengan tahap lain —
               unggah, pratinjau foto, dan buka di tab baru sudah diurus di sana,
@@ -2327,7 +3941,6 @@ function SeksiReceive({
                 key={j.id}
                 jenis={j.id}
                 judul={j.judul}
-                keterangan={j.keterangan}
                 terima={j.terima}
                 sudahAda={(bukti[j.id]?.length ?? 0) > 0}
                 berkas={bukti[j.id] ?? []}
@@ -2337,11 +3950,7 @@ function SeksiReceive({
             ))}
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-xs text-muted-foreground">
-              Simpan Draft tidak menghitung barang sebagai masuk stok — angka di atas baru bergerak
-              setelah Simpan Penerimaan.
-            </p>
+          <div className="flex flex-wrap items-center justify-end gap-2">
             <div className="flex gap-2">
               {/* Membuang draft jadi tindakan TERSENDIRI, bukan akibat sampingan
                   dari menutup formulir. Tombolnya hanya ada kalau memang ada
@@ -2369,6 +3978,8 @@ function SeksiReceive({
                   // pertamanya menimpa baris yang salah.
                   const isi: Kedatangan = {
                     ...(draft ?? form),
+                    // Lokasi selalu gudang HQ — tidak ada pilihan lain.
+                    lokasi: LOKASI_TERIMA[0].value,
                     urut: draft?.urut ?? urutBaru,
                     status: 'draft',
                   };
@@ -2382,6 +3993,8 @@ function SeksiReceive({
                 onClick={() => {
                   const isi: Kedatangan = {
                     ...(draft ?? form),
+                    // Lokasi selalu gudang HQ — tidak ada pilihan lain.
+                    lokasi: LOKASI_TERIMA[0].value,
                     urut: draft?.urut ?? urutBaru,
                     status: 'final',
                   };
@@ -2409,14 +4022,6 @@ function SeksiReceive({
           </span>
         </div>
         <Progress value={ringkas.persen} className="h-2" />
-
-        <p className="text-xs text-muted-foreground">
-          {lengkap
-            ? `Semua varian terpenuhi. Kartu boleh masuk ${tujuan?.label ?? 'stage berikutnya'}.`
-            : adaSolusi
-              ? `Selisih ${ringkas.sisa} pcs sudah diputuskan (${labelDari(SOLUSI, solusi)}). Kartu boleh lanjut.`
-              : `Sisa ${ringkas.sisa} pcs. Kartu boleh lanjut kalau semua varian terpenuhi, atau selisihnya sudah diputuskan di bawah.`}
-        </p>
 
         {/* Pemutus selisih. Ditampilkan hanya saat memang ada selisih yang
             menghalangi — kalau semua varian sudah penuh, kolom ini cuma
@@ -2466,18 +4071,20 @@ function SeksiReceive({
             </div>
           </div>
         )}
-
-        <div className="flex justify-end">
-          <Button disabled={!bolehLanjut} onClick={() => aksi?.lanjutStage(kartu)}>
-            Lanjut ke {tujuan?.label ?? 'stage berikutnya'}
-          </Button>
-        </div>
       </div>
 
       {/* Riwayat kedatangan — tabel yang sama dengan mockup, termasuk kolom
-          "Dicatat Oleh". */}
-      <div className="space-y-2">
-        <div className="text-sm font-semibold">Riwayat Kedatangan</div>
+          "Dicatat Oleh". Baris final bisa diklik: detailnya MENGGANTIKAN
+          tabel (varian Ganti Layar, pilihan fany 2026-10-30) — geser 280ms,
+          transform saja, tanpa perubahan opacity. */}
+      <div className="overflow-hidden">
+        <div
+          className="flex w-[200%] transition-transform duration-280 ease-[cubic-bezier(0.22,1,0.36,1)]"
+          style={{ transform: diDetail ? 'translateX(-50%)' : 'translateX(0)' }}
+        >
+          {/* Layar 1: daftar riwayat. */}
+          <div className="w-1/2 shrink-0 space-y-2 pr-px">
+            <div className="text-sm font-semibold">Riwayat Kedatangan</div>
         {kedatangan.length === 0 ? (
           <p className="rounded-lg border border-dashed p-4 text-center text-xs text-muted-foreground">
             Belum ada barang yang datang untuk workcode ini.
@@ -2491,24 +4098,39 @@ function SeksiReceive({
                   <TableHead className="text-xs">Tanggal</TableHead>
                   <TableHead className="text-xs">Lokasi</TableHead>
                   <TableHead className="text-right text-xs">Datang</TableHead>
-                  <TableHead className="text-right text-xs">Reject</TableHead>
                   <TableHead className="text-right text-xs">Masuk Stok</TableHead>
                   <TableHead className="text-xs">Dicatat Oleh</TableHead>
                   <TableHead className="w-16 text-xs">Status</TableHead>
+                  <TableHead className="w-8" aria-label="Buka detail" />
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {[...kedatangan]
                   .sort((a, b) => b.urut - a.urut)
                   .map((k) => {
-                    const masuk = Object.keys({ ...k.datang, ...k.reject }).reduce(
+                    const masuk = Object.keys(k.datang).reduce(
                       (s, kunci) => s + masukStokKedatangan(k, kunci),
                       0
                     );
                     const datang = Object.values(k.datang).reduce((s, n) => s + n, 0);
-                    const reject = Object.values(k.reject).reduce((s, n) => s + n, 0);
+                    const bisaBuka = k.status === 'final';
                     return (
-                      <TableRow key={k.urut}>
+                      <TableRow
+                        key={k.urut}
+                        tabIndex={bisaBuka ? 0 : undefined}
+                        onClick={() => bukaDetail(k)}
+                        onKeyDown={(e) => {
+                          if (bisaBuka && (e.key === 'Enter' || e.key === ' ')) {
+                            e.preventDefault();
+                            bukaDetail(k);
+                          }
+                        }}
+                        className={
+                          bisaBuka
+                            ? 'cursor-pointer hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none'
+                            : undefined
+                        }
+                      >
                         <TableCell className="px-3 py-2 font-mono text-xs">#{k.urut}</TableCell>
                         <TableCell className="px-3 py-2 text-xs">
                           {formatTanggal(k.tanggal)}
@@ -2518,13 +4140,6 @@ function SeksiReceive({
                         </TableCell>
                         <TableCell className="px-3 py-2 text-right text-xs tabular-nums">
                           {datang}
-                        </TableCell>
-                        <TableCell className="px-3 py-2 text-right text-xs tabular-nums">
-                          {reject > 0 ? (
-                            <span className="font-semibold text-destructive">{reject}</span>
-                          ) : (
-                            <span className="text-muted-foreground">—</span>
-                          )}
                         </TableCell>
                         <TableCell className="px-3 py-2 text-right text-xs font-semibold tabular-nums">
                           {masuk}
@@ -2546,6 +4161,9 @@ function SeksiReceive({
                             {LABEL_STATUS_TERIMA[k.status]}
                           </span>
                         </TableCell>
+                        <TableCell className="px-3 py-2 text-muted-foreground">
+                          {bisaBuka ? <ChevronRight className="size-4" /> : null}
+                        </TableCell>
                       </TableRow>
                     );
                   })}
@@ -2553,12 +4171,51 @@ function SeksiReceive({
             </Table>
           </div>
         )}
+          </div>
 
-        {draft && (
-          <p className="text-xs text-muted-foreground">
-            Keterangan draft: {draft.keterangan || '—'}
-          </p>
-        )}
+          {/* Layar 2: detail receipt yang dipilih. */}
+          <div className="w-1/2 shrink-0 pl-px">
+            {receiptTerpilih ? (
+              <div className="space-y-4">
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setDiDetail(false)}
+                  >
+                    <ArrowLeft className="size-4" />
+                    Kembali ke riwayat
+                  </Button>
+                  <h3 className="font-mono text-base font-semibold">
+                    Receipt #{receiptTerpilih.urut}
+                  </h3>
+                  <span
+                    className={cn(
+                      'rounded-full px-2 py-0.5 text-[11px] font-semibold',
+                      receiptTerpilih.status === 'draft'
+                        ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
+                        : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                    )}
+                  >
+                    {LABEL_STATUS_TERIMA[receiptTerpilih.status]}
+                  </span>
+                </div>
+                <DetailReceipt
+                  kartu={kartu}
+                  receipt={receiptTerpilih}
+                  kedatangan={kedatangan}
+                  planTotal={ringkas.plan}
+                  buktiKartu={bukti}
+                />
+              </div>
+            ) : (
+              <p className="text-sm text-muted-foreground">
+                Pilih salah satu baris riwayat untuk melihat detailnya.
+              </p>
+            )}
+          </div>
+        </div>
       </div>
     </section>
   );
@@ -2569,25 +4226,23 @@ function SeksiReceive({
  *
  * `Masuk Stok` dan `Sisa` TIDAK bisa diketik: keduanya turunan. Mengizinkan
  * orang mengetiknya berarti angka yang tersimpan bisa tidak sama dengan
- * `Datang − Reject`, dan tidak ada pemeriksaan yang bisa tahu mana yang benar.
+ * `Datang`, dan tidak ada pemeriksaan yang bisa tahu mana yang benar.
  */
 function TabelPenerimaan({
   baris,
   sumber,
   datang,
-  reject,
   onUbah,
 }: {
   baris: BarisPenerimaan[];
   sumber: SumberPapan;
   datang: Record<string, number>;
-  reject: Record<string, number>;
-  onUbah: (kunci: string, kolom: 'datang' | 'reject', nilai: number | undefined) => void;
+  onUbah: (kunci: string, nilai: number | undefined) => void;
 }) {
   const totalDatang = baris.reduce((s, b) => s + b.datang, 0);
-  const totalReject = baris.reduce((s, b) => s + b.reject, 0);
   const totalMasuk = baris.reduce((s, b) => s + b.masuk, 0);
   const totalSisa = baris.reduce((s, b) => s + b.sisa, 0);
+  const totalCut = baris.reduce((s, b) => s + b.plan, 0);
 
   return (
     <div className="overflow-hidden rounded-lg border">
@@ -2597,9 +4252,19 @@ function TabelPenerimaan({
             <TableHead className="text-xs">Warna</TableHead>
             <TableHead className="w-14 text-xs">Size</TableHead>
             <TableHead className="text-right text-xs">Plan</TableHead>
+            {/* Kolom Cut (fany 2026-11-04): di kanan Plan, supaya yang
+                menerima bisa membandingkan Plan dengan yang terpotong sebelum
+                mencatat kedatangan. Isinya MENAMPILKAN Plan Qty — sama
+                persis seperti kolom Cut Qty di tabel Color & Size di atas
+                (keputusan pemilik 2026-10-27): tabel ini hanya cermin
+                rencana, bukan angka tercatat; angka cutting tercatat tetap
+                hidup di stage Cutting. '—' dihapus atas permintaan fany
+                ("cut nya jangan - samain sama kyk yang di color & size
+                aja") — jadi tidak ada lagi selisih tampilan antara kedua
+                tabel. Hanya tampil, tidak bisa diedit dari sini. */}
+            <TableHead className="text-right text-xs">Cut</TableHead>
             <TableHead className="text-right text-xs">Sudah Datang</TableHead>
             <TableHead className="w-24 text-right text-xs">Datang Sekarang</TableHead>
-            <TableHead className="w-20 text-right text-xs">Reject</TableHead>
             <TableHead className="text-right text-xs">Masuk Stok</TableHead>
             <TableHead className="text-right text-xs">Sisa</TableHead>
           </TableRow>
@@ -2612,6 +4277,9 @@ function TabelPenerimaan({
                 {b.ukuran}
               </TableCell>
               <TableCell className="px-3 py-1.5 text-right text-xs tabular-nums">
+                {b.plan}
+              </TableCell>
+              <TableCell className="px-3 py-1.5 text-right text-xs tabular-nums text-muted-foreground">
                 {b.plan}
               </TableCell>
               <TableCell className="px-3 py-1.5 text-right text-xs tabular-nums text-muted-foreground">
@@ -2633,32 +4301,11 @@ function TabelPenerimaan({
                     // tidak ada yang datang di varian ini".
                     const mentah = e.target.value.trim();
                     if (mentah === '') {
-                      onUbah(b.kunci, 'datang', undefined);
+                      onUbah(b.kunci, undefined);
                       return;
                     }
                     const n = Number(mentah);
-                    onUbah(b.kunci, 'datang', Number.isFinite(n) && n >= 0 ? n : undefined);
-                  }}
-                />
-              </TableCell>
-              <TableCell className="px-2 py-1">
-                <Input
-                  type="number"
-                  min={0}
-                  step={1}
-                  inputMode="numeric"
-                  aria-label={`Reject ${b.warna} ${b.ukuran}`}
-                  className="h-8 text-right tabular-nums"
-                  value={reject[b.kunci] ?? ''}
-                  placeholder="—"
-                  onChange={(e) => {
-                    const mentah = e.target.value.trim();
-                    if (mentah === '') {
-                      onUbah(b.kunci, 'reject', undefined);
-                      return;
-                    }
-                    const n = Number(mentah);
-                    onUbah(b.kunci, 'reject', Number.isFinite(n) && n >= 0 ? n : undefined);
+                    onUbah(b.kunci, Number.isFinite(n) && n >= 0 ? n : undefined);
                   }}
                 />
               </TableCell>
@@ -2689,16 +4336,12 @@ function TabelPenerimaan({
               Total
               <span className="ml-1 font-normal text-muted-foreground">(termasuk draft)</span>
             </TableCell>
+            <TableCell className="px-3 py-2 text-right text-xs font-semibold tabular-nums">
+              {totalCut}
+            </TableCell>
             <TableCell />
             <TableCell className="px-3 py-2 text-right text-xs font-semibold tabular-nums">
               {totalDatang}
-            </TableCell>
-            <TableCell className="px-3 py-2 text-right text-xs font-semibold tabular-nums">
-              {totalReject > 0 ? (
-                <span className="text-destructive">{totalReject}</span>
-              ) : (
-                '—'
-              )}
             </TableCell>
             <TableCell className="px-3 py-2 text-right text-xs font-semibold tabular-nums">
               {totalMasuk}
@@ -2766,16 +4409,11 @@ function formatTanggal(iso: string): string {
 
 // ===== Stage yang belum punya alur =====
 
-function SeksiBelumAda({ stage }: { stage?: StagePapan }) {
+function SeksiBelumAda() {
   return (
     <section className="space-y-3">
       <div className="rounded-lg border border-dashed p-6 text-center">
         <p className="text-sm font-medium">Belum ada isi khusus untuk stage ini</p>
-        <p className="mx-auto mt-1 max-w-md text-xs text-muted-foreground">
-          {stage ? `Stage ${stage.label}` : 'Stage ini'} belum punya daftar pekerjaan yang
-          disepakati, jadi popupnya sengaja dikosongkan — bukan diisi dengan tampilan Propose.
-          Isinya ditentukan setelah alur tiap stage dibahas dengan pemilik.
-        </p>
       </div>
     </section>
   );
@@ -2783,35 +4421,46 @@ function SeksiBelumAda({ stage }: { stage?: StagePapan }) {
 
 // ===== Tabel bahan (BOM) =====
 //
-// Satu tabel untuk dua keperluan: peninjauan di Propose (tanpa centang) dan
-// kesiapan bahan di Prepare (dengan centang). Sengaja tidak dipisah — dua tabel
-// berarti dua tempat yang bisa berbeda soal pembulatan angka dan urutan baris,
-// dan yang paling mudah berbeda diam-diam adalah kolom "Qty / Pcs".
+// Tabel kesiapan bahan di Prepare: pill Perlu Beli tiap baris DIHITUNG dari
+// stok (Ready kalau Available mencukupi Total Require, Run Out kalau kurang),
+// bukan dipilih — dan jumlah yang masih harus dibeli tertulis di bawah
+// pill-nya. Kolom Status lama dihapus: perannya diganti pill ini ditambah
+// dot progres di bawah tabel. Lebar pembungkus KEMBALI selebar panel
+// (revisi fany 2026-10-30 atas lebar rapat 864px): tabel selebar halaman
+// seperti awal.
+//
+// Kolom Kunci (fany 2026-11-10): centang per baris buat MENGUNCI stok
+// bahan itu buat kartu ini — dan checklist ini JADI SYARAT Lanjut ke
+// Cutting, semua baris harus dikunci dulu. Baris yang stoknya kurang
+// (Run Out) tidak bisa dicentang: tidak ada stok yang bisa dikunci, jadi
+// kotaknya mati sampai stoknya ada. Di tampilan riwayat (`aksi` undefined)
+// kotaknya juga mati — yang tampil hanya kunci yang sudah tercatat.
 
 function TabelBahan({
   kartu,
-  denganCentang = false,
+  kunciBaris = {},
   aksi,
 }: {
   kartu: KartuPdff;
-  denganCentang?: boolean;
+  kunciBaris?: Record<string, boolean>;
   aksi?: AksiStage;
 }) {
   const bahan = bahanKartu(kartu);
-  const kunciSiap = new Set(aksi?.siapKartu(kartu) ?? []);
+  // Pembungkus KEMBALI selebar panel (revisi fany 2026-10-30, sama seperti
+  // SeksiWarnaUkuran): tabel selebar halaman seperti awal.
   return (
     <div className="overflow-hidden rounded-lg border">
-      <Table>
+      <Table className="table-fixed">
         <TableHeader>
           <TableRow className="bg-muted/50 hover:bg-muted/50">
-            {denganCentang && <TableHead className="w-12 text-xs">Siap</TableHead>}
-            <TableHead className="text-xs">Material</TableHead>
-            <TableHead className="text-xs">Variant</TableHead>
-            <TableHead className="text-xs">Applies To</TableHead>
-            <TableHead className="text-right text-xs">Qty / Pcs</TableHead>
-            <TableHead className="text-right text-xs">Total Need</TableHead>
-            <TableHead className="text-right text-xs">FIFO Sum</TableHead>
-            <TableHead className="text-xs">Status</TableHead>
+            <TableHead className="w-12 text-center text-xs">Kunci</TableHead>
+            <TableHead className="w-52 text-xs">Material</TableHead>
+            <TableHead className="w-28 text-xs">Variant</TableHead>
+            <TableHead className="w-32 text-xs">Applies To</TableHead>
+            <TableHead className="w-24 text-right text-xs">Qty / Pcs</TableHead>
+            <TableHead className="w-28 text-right text-xs">Total Require</TableHead>
+            <TableHead className="w-24 text-right text-xs">Available</TableHead>
+            <TableHead className="w-28 text-xs">Perlu Beli</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -2819,9 +4468,9 @@ function TabelBahan({
             <BarisBahanTabel
               key={b.kunci}
               baris={b}
-              denganCentang={denganCentang}
-              siap={kunciSiap.has(b.kunci)}
-              onTandai={(v) => aksi?.tandaiBahan(kartu, b.kunci, v)}
+              terkunci={kunciBaris[b.kunci] === true}
+              kartu={kartu}
+              aksi={aksi}
             />
           ))}
         </TableBody>
@@ -2832,26 +4481,26 @@ function TabelBahan({
 
 function BarisBahanTabel({
   baris: b,
-  denganCentang,
-  siap,
-  onTandai,
+  terkunci,
+  kartu,
+  aksi,
 }: {
   baris: BarisBahan;
-  denganCentang: boolean;
-  siap: boolean;
-  onTandai: (siap: boolean) => void;
+  terkunci: boolean;
+  kartu: KartuPdff;
+  aksi?: AksiStage;
 }) {
+  const ready = b.status === 'ready';
   return (
     <TableRow>
-      {denganCentang && (
-        <TableCell className="px-3 py-2">
-          <Checkbox
-            checked={siap}
-            aria-label={`Tandai ${b.material} ${b.berlaku} sudah dibeli`}
-            onCheckedChange={(v) => onTandai(!!v)}
-          />
-        </TableCell>
-      )}
+      <TableCell className="px-3 py-2 text-center">
+        <Checkbox
+          checked={terkunci}
+          disabled={!aksi || !ready}
+          aria-label={`Kunci ${b.material}`}
+          onCheckedChange={(v) => aksi?.ubahKunciBahan(kartu, b.kunci, v === true)}
+        />
+      </TableCell>
       <TableCell className="px-3 py-2">{b.material}</TableCell>
       <TableCell className="px-3 py-2 text-muted-foreground">{b.varian}</TableCell>
       <TableCell className="px-3 py-2 text-muted-foreground">{b.berlaku}</TableCell>
@@ -2859,7 +4508,25 @@ function BarisBahanTabel({
       <TableCell className="px-3 py-2 text-right font-mono text-xs">{b.total}</TableCell>
       <TableCell className="px-3 py-2 text-right font-mono text-xs">{b.fifo}</TableCell>
       <TableCell className="px-3 py-2">
-        <BadgeStatus catatan={b.catatan ?? null} />
+        {/*
+          Pill Perlu Beli (permintaan pemilik 2026-10-27, contoh visualnya
+          status pill Failed/Succeeded): tampilannya saja, bukan pilihan —
+          hanya SATU pill yang tampil, mengikuti rumus stok: Ready hijau
+          kalau stok mencukupi, Run Out merah kalau kurang.
+        */}
+        <span
+          className={cn(
+            'inline-block rounded-full px-2.5 py-1 text-[11px] font-medium',
+            ready
+              ? 'bg-green-100 text-green-800 dark:bg-green-950 dark:text-green-200'
+              : 'bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-200'
+          )}
+        >
+          {ready ? 'Ready' : 'Run Out'}
+        </span>
+        <p className="mt-1 text-[11px] text-muted-foreground">
+          {b.status === 'kurang' ? `Beli ${angka(b.kurangQty ?? 0)} ${b.satuan}` : '—'}
+        </p>
       </TableCell>
     </TableRow>
   );
