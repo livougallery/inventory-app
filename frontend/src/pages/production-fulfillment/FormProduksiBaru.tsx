@@ -1,25 +1,16 @@
-import { useMemo, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react';
+import { useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
-import { Plus, Trash2 } from 'lucide-react';
+import { Search, X } from 'lucide-react';
 import { KATEGORI_VENDOR, PIC, SIZE } from '@/lib/opsi';
-import { cariProduk, namaProduk, type SpesifikasiProduksi } from '@/lib/produk';
+import { PRODUK_REGISTER, type ProdukRegister, type SpesifikasiProduksi } from '@/lib/produk';
 import type {
   BarisWarna,
   DataProduksiBaru,
@@ -27,19 +18,25 @@ import type {
   SpesifikasiKain,
 } from './data-kanban';
 
-// ===== Form "Tambah Produksi" =====
+// ===== Picker "Tambah Produksi" (menggantikan form 3 bagian, 2026-10-26) =====
 //
-// Letaknya di kolom Propose, karena di situlah usulan produksi lahir. Kartu
-// yang dibuat di sini BELUM disetujui — ia naik ke kolom setelah Propose
-// setelah di-approve lewat popupnya (Prepare di papan Production, Invoice
-// Logistic di papan White Label), sama seperti kartu contoh yang sudah ada.
+// Popup ini sekarang HANYA memilih satu produk, lewat search bar bergaya
+// morphing-search (beUI): ketik untuk filter, dropdown membuka KE ATAS,
+// produk yang dipilih menampilkan fotonya DI SAMPING kolom info (baris
+// horizontal, permintaan pemilik 2026-10-30 — foto 9:16 di tengah saja
+// terlihat kecil dengan ruang kosong di kiri-kanannya), dan pilihannya
+// tunggal — memilih produk lain menggantikan pilihan, bukan menambah.
+// Tombol Create membuat kartu DRAFT di Propose (masih bisa diedit di popup
+// kartu, terkunci setelah Simpan) lalu morph geser ke halaman kartu itu.
 //
-// Tiga bagian, mengikuti urutan kerja: identitas produk, rencana warna &
-// ukuran, lalu bahan yang dibutuhkan. Bagian bahan tidak boleh kosong: tanpa
-// satu baris bahan pun, daftar bahannya tidak punya isi.
-//
-// Nilai awal beberapa baris sengaja sudah terisi supaya alurnya bisa
-// diperagakan tanpa mengetik panjang. Semuanya bisa diubah.
+// Isi kartu TIDAK diketik di sini: warna, ukuran, dan bahan diambil dari
+// spesifikasi produk di Register, lewat jalur yang sama dengan pengisian
+// otomatis form lama (`isiDariProduk` + `pisahBahan`) — jadi kartu dari
+// picker datanya identik dengan kartu dari form lama yang produknya dipilih
+// dari katalog. Vendor, tanggal, dan pembuat memakai nilai bawaan yang sama
+// (vendor dari spesifikasi, hari ini, PIC pertama); kategori vendor yang
+// tidak cocok dengan papan ini dibiarkan kosong dan dilengkapi di kartu,
+// bukan ditebak — kartu draft memang untuk dilengkapi.
 
 const UKURAN = [...SIZE];
 
@@ -76,37 +73,8 @@ interface BahanForm {
   tersedia: string;
 }
 
-/** Satuan bawaan tiap jenis, dipakai saat baris dibuat dan saat jenisnya ditukar. */
-const SATUAN_BAWAAN: Record<JenisBahan, string> = { kain: 'm', aksesori: 'pcs' };
-
-const JENIS_BAHAN: { value: JenisBahan; label: string }[] = [
-  { value: 'kain', label: 'Kain' },
-  { value: 'aksesori', label: 'Aksesori' },
-];
-
 let nomorBaris = 1;
 const barisKosong = <T,>(isi: Omit<T, 'key'>): T => ({ key: nomorBaris++, ...isi }) as T;
-
-const awalWarna: WarnaForm[] = [
-  barisKosong<WarnaForm>({ nama: 'Black', kode: 'BLK', pcs: { S: '20', M: '25', L: '20', XL: '' } }),
-];
-
-const awalBahan: BahanForm[] = [
-  barisKosong<BahanForm>({
-    jenis: 'kain',
-    nama: 'Kain Rayon',
-    perPcs: '1.5',
-    satuan: 'm',
-    tersedia: '120',
-  }),
-  barisKosong<BahanForm>({
-    jenis: 'aksesori',
-    nama: 'Label Brand',
-    perPcs: '1',
-    satuan: 'pcs',
-    tersedia: '500',
-  }),
-];
 
 /** Angka > 0, selain itu null — supaya field yang dikosongkan tidak jadi 0 diam-diam. */
 function angka(v: string): number | null {
@@ -220,8 +188,7 @@ const BULAN_SINGKAT = [
  *
  * Yang tidak berbentuk `yyyy-mm-dd` dikembalikan apa adanya, TIDAK diganti
  * tanggal hari ini: mengarang tanggal lebih berbahaya daripada menampilkan
- * nilai yang jelas salah. Karena itu pemanggilnya wajib memastikan tanggalnya
- * terisi — lihat pemeriksaannya di `simpan()`.
+ * nilai yang jelas salah.
  */
 function tanggalTampil(iso: string): string {
   const cocok = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
@@ -233,10 +200,11 @@ function tanggalTampil(iso: string): string {
 
 // ===== Pengisian otomatis dari Register Produk =====
 //
-// Memilih produk yang sudah terdaftar mengisi seluruh form ini, dan semuanya
-// tetap bisa diubah setelahnya. Tujuannya memperpendek pengisian: yang biasanya
-// diketik ulang (kode desain, kategori, rencana warna per ukuran, daftar bahan)
-// sudah ada di Register, dan mengetiknya lagi hanya menambah kesempatan salah.
+// Memilih produk yang sudah terdaftar mengisi seluruh kartu ini, dan semuanya
+// tetap bisa diubah setelahnya di popup kartu. Tujuannya memperpendek
+// pengisian: yang biasanya diketik ulang (kode desain, kategori, rencana warna
+// per ukuran, daftar bahan) sudah ada di Register, dan mengetiknya lagi hanya
+// menambah kesempatan salah.
 //
 // Bentuk keluarannya `WarnaForm`/`BahanForm` — bentuk STATE FORM, bukan bentuk
 // katalog. Konversinya sengaja lewat fungsi ini, bukan disebar di dalam
@@ -246,7 +214,7 @@ function tanggalTampil(iso: string): string {
 // Fungsi ini TIDAK menyentuh `dateRequest` dan `pic`: keduanya bukan sifat
 // produk melainkan keputusan orang yang mengisi form hari itu, dan mengisinya
 // dari katalog berarti menebak. Nilai awalnya sudah terisi (hari ini, PIC
-// pertama), jadi formnya tetap lengkap tanpa ditebak.
+// pertama), jadi kartunya tetap lengkap tanpa ditebak.
 
 /** Isi baris warna & bahan dari spesifikasi produk Register. */
 export function isiDariProduk(sp: SpesifikasiProduksi): {
@@ -258,7 +226,7 @@ export function isiDariProduk(sp: SpesifikasiProduksi): {
       nama: w.nama,
       kode: w.kode,
       // Ukuran yang tidak direncanakan dikosongkan, bukan diisi "0" — sama
-      // seperti baris awal form ini, dan `angka()` memperlakukan keduanya
+      // seperti baris awal form lama, dan `angka()` memperlakukan keduanya
       // sama saja saat dihitung.
       pcs: Object.fromEntries(
         UKURAN.map((u) => {
@@ -279,7 +247,7 @@ export function isiDariProduk(sp: SpesifikasiProduksi): {
       return barisKosong<BahanForm>({
         jenis: 'kain' as const,
         nama: k.nama,
-        // Satu baris kain di form ini cuma punya SATU angka pemakaian dan SATU
+        // Satu baris kain di picker ini cuma punya SATU angka pemakaian dan SATU
         // angka stok, sedangkan kain di Register boleh berbeda per warna.
         // Arah pembulatannya sengaja dipilih yang paling aman untuk badge
         // kekurangan: pemakaian diambil yang TERBESAR dan stok yang TERKECIL,
@@ -325,10 +293,10 @@ export function isiDariProduk(sp: SpesifikasiProduksi): {
  * Yang tidak cocok dibiarkan kosong dan dipilih sendiri oleh penggunanya, bukan
  * ditebak.
  *
- * Yang dikembalikan LABEL, bukan kodenya: `Select` kategori vendor di form ini
+ * Yang dikembalikan LABEL, bukan kodenya: `Select` kategori vendor di form lama
  * menyimpan label (`value={o.label}`), jadi state-nya berisi "Konveksi", bukan
  * "konveksi". Mengembalikan kode di sini membuat dropdownnya kosong tanpa error
- * — terlihat seperti pengisian otomatisnya tidak bekerja.
+ * sama sekali.
  */
 export function vendorCocok(
   kode: string,
@@ -337,409 +305,6 @@ export function vendorCocok(
   return opsi.find((o) => o.value === kode)?.label ?? '';
 }
 
-/**
- * Baris "tambah" di kaki tabel.
- *
- * Dulu tiap daftar punya tombolnya sendiri di atas tabel — "+ Warna", "+ Kain",
- * "+ Aksesori" — dan ketiganya melayang di kanan judul, jauh dari baris yang
- * akan ditambahi. Sekarang tombolnya jadi baris terakhir DI DALAM tabelnya:
- * yang ditambah muncul tepat di bawah baris yang diklik, dan mata tidak perlu
- * menyeberang layar untuk tahu tombol mana milik daftar mana.
- *
- * `colSpan` wajib sejumlah kolom tabelnya supaya barisnya selebar tabel.
- */
-function BarisTambah({
-  colSpan,
-  children,
-}: {
-  colSpan: number;
-  children: ReactNode;
-}) {
-  return (
-    <tr className="border-t">
-      <td colSpan={colSpan} className="p-0">
-        <div className="flex">{children}</div>
-      </td>
-    </tr>
-  );
-}
-
-/** Satu tombol tambah di dalam `BarisTambah`. */
-function TombolTambah({ label, onClick }: { label: string; onClick: () => void }) {
-  return (
-    <Button
-      type="button"
-      variant="ghost"
-      size="sm"
-      className="w-full justify-start rounded-none text-muted-foreground hover:bg-muted/50"
-      onClick={onClick}
-    >
-      <Plus /> {label}
-    </Button>
-  );
-}
-
-/**
- * Daftar saran nama produk di bawah isian Product Name.
- *
- * Dipasang sebagai `<div>` berisi `<button>`, bukan `<select>` atau combobox:
- * yang dipilih di sini bukan nilai dari daftar tertutup — namanya tetap boleh
- * diketik bebas, dan daftar ini cuma jalan pintas.
- *
- * `onMouseDown` + `preventDefault`, bukan `onClick`: tanpa itu, isian di
- * atasnya kehilangan fokus lebih dulu (`onBlur` menutup daftarnya), dan kliknya
- * tidak pernah sampai ke tombol ini. Gejalanya khas — daftarnya berkedip lalu
- * hilang, dan pilihannya tidak pernah masuk.
- */
-function SaranProduk({
-  saran,
-  onPilih,
-}: {
-  saran: string[];
-  onPilih: (nama: string) => void;
-}) {
-  if (saran.length === 0) return null;
-
-  return (
-    <div className="absolute left-0 right-0 top-full z-50 mt-1 overflow-hidden rounded-lg border bg-popover shadow-md">
-      <p className="border-b bg-muted/40 px-3 py-1.5 text-[11px] text-muted-foreground">
-        Produk terdaftar — memilih salah satu mengisi form di bawah
-      </p>
-      {saran.map((n) => (
-        <button
-          key={n}
-          type="button"
-          className="block w-full px-3 py-2 text-left text-sm hover:bg-accent hover:text-accent-foreground"
-          onMouseDown={(e) => {
-            e.preventDefault();
-            onPilih(n);
-          }}
-        >
-          {n}
-        </button>
-      ))}
-    </div>
-  );
-}
-
-// ===== Kedua tabel, dipisah dari pembungkus `Dialog` =====
-//
-// Alasannya sama dengan `IsiPopup` di PopupKartu.tsx: `DialogContent` memakai
-// portal, dan portal tidak ikut ter-render di server. Selama tabelnya menyatu
-// di dalam form, satu-satunya cara memeriksa letak tombol tambahnya adalah
-// membuka dialognya di browser — dan justru itu yang paling mudah salah tanpa
-// ketahuan: `colSpan` yang tidak cocok dengan jumlah kolom tidak memunculkan
-// error apa pun, hanya tabel yang tampak pincang.
-//
-// Yang dipisah cuma tabelnya, bukan state-nya: nilai dan pengubahnya tetap
-// dipegang form, dioper ke sini sebagai prop.
-
-export function TabelWarna({
-  warna,
-  setWarna,
-}: {
-  warna: WarnaForm[];
-  setWarna: Dispatch<SetStateAction<WarnaForm[]>>;
-}) {
-  function ubah(key: number, ubah: Partial<WarnaForm>) {
-    setWarna((lama) => lama.map((w) => (w.key === key ? { ...w, ...ubah } : w)));
-  }
-
-  return (
-    <div className="overflow-hidden rounded-lg border">
-      <table className="w-full text-sm">
-        <thead className="bg-muted/50">
-          <tr>
-            <th className="px-3 py-2 text-left text-xs font-medium">Color</th>
-            <th className="px-3 py-2 text-left text-xs font-medium">Code</th>
-            {UKURAN.map((u) => (
-              <th key={u} className="px-2 py-2 text-left text-xs font-medium">
-                {u}
-              </th>
-            ))}
-            <th className="w-10" />
-          </tr>
-        </thead>
-        <tbody>
-          {warna.map((w) => (
-            <tr key={w.key} className="border-t">
-              <td className="px-3 py-2">
-                <Input
-                  value={w.nama}
-                  onChange={(e) => ubah(w.key, { nama: e.target.value })}
-                  placeholder="Black"
-                  aria-label="Nama warna"
-                />
-              </td>
-              <td className="px-3 py-2">
-                <Input
-                  value={w.kode}
-                  onChange={(e) => ubah(w.key, { kode: e.target.value })}
-                  placeholder={kodeDari(w.nama) || 'BLK'}
-                  aria-label="Kode warna"
-                  className="w-20"
-                />
-              </td>
-              {UKURAN.map((u) => (
-                <td key={u} className="px-2 py-2">
-                  <Input
-                    inputMode="numeric"
-                    value={w.pcs[u] ?? ''}
-                    onChange={(e) => ubah(w.key, { pcs: { ...w.pcs, [u]: e.target.value } })}
-                    placeholder="0"
-                    aria-label={`Qty ${u} untuk ${w.nama || 'warna baru'}`}
-                    className="w-16"
-                  />
-                </td>
-              ))}
-              <td className="px-2 py-2">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label={`Hapus warna ${w.nama || 'baru'}`}
-                  disabled={warna.length === 1}
-                  onClick={() => setWarna((lama) => lama.filter((x) => x.key !== w.key))}
-                >
-                  <Trash2 />
-                </Button>
-              </td>
-            </tr>
-          ))}
-
-          {/* Tambah warna = baris baru di bawah, tepat setelah baris terakhir.
-              `colSpan` = 1 (Color) + 1 (Code) + jumlah ukuran + 1 (tombol
-              hapus). */}
-          <BarisTambah colSpan={UKURAN.length + 3}>
-            <TombolTambah
-              label="Tambah Warna"
-              onClick={() =>
-                setWarna((lama) => [
-                  ...lama,
-                  barisKosong<WarnaForm>({
-                    nama: '',
-                    kode: '',
-                    pcs: { S: '', M: '', L: '', XL: '' },
-                  }),
-                ])
-              }
-            />
-          </BarisTambah>
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-/**
- * Pemilih jenis bahan di dalam baris tabel.
- *
- * Memakai `Select` yang sama dengan field lain di dialog ini — bukan `<select>`
- * bawaan — supaya tinggi dan bentuknya seragam dengan baris di atasnya.
- *
- * `SelectValue` memakai function child, bukan teks polos: tanpa itu base-ui
- * menampilkan nilai mentahnya (`kain`, huruf kecil semua), dan itu bukan yang
- * ditulis di kolomnya.
- */
-function PilihJenis({
-  nilai,
-  onUbah,
-  namaBaris,
-}: {
-  nilai: JenisBahan;
-  onUbah: (j: JenisBahan) => void;
-  namaBaris: string;
-}) {
-  return (
-    <Select value={nilai} onValueChange={(v) => onUbah(v as JenisBahan)}>
-      <SelectTrigger size="sm" className="w-28" aria-label={`Jenis bahan ${namaBaris}`}>
-        <SelectValue>
-          {(v: JenisBahan) => JENIS_BAHAN.find((j) => j.value === v)?.label ?? v}
-        </SelectValue>
-      </SelectTrigger>
-      <SelectContent>
-        {JENIS_BAHAN.map((j) => (
-          <SelectItem key={j.value} value={j.value}>
-            {j.label}
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
-  );
-}
-
-export function TabelBahan({
-  bahan,
-  setBahan,
-}: {
-  bahan: BahanForm[];
-  setBahan: Dispatch<SetStateAction<BahanForm[]>>;
-}) {
-  function ubah(key: number, ubah: Partial<BahanForm>) {
-    setBahan((lama) => lama.map((x) => (x.key === key ? { ...x, ...ubah } : x)));
-  }
-
-  /**
-   * Tukar jenis baris, sekalian menyesuaikan satuannya.
-   *
-   * Satuannya ikut bertukar HANYA kalau masih satuan bawaan jenis lama. Kalau
-   * pemilik sudah mengetik satuan sendiri — "yard", misalnya — angka itu yang
-   * dipakai, dan menimpanya dengan bawaan baru akan menghapus ketikan yang
-   * sengaja dilakukan.
-   */
-  function ubahJenis(key: number, jenis: JenisBahan) {
-    setBahan((lama) =>
-      lama.map((x) =>
-        x.key === key
-          ? {
-              ...x,
-              jenis,
-              satuan: x.satuan === SATUAN_BAWAAN[x.jenis] ? SATUAN_BAWAAN[jenis] : x.satuan,
-            }
-          : x
-      )
-    );
-  }
-
-  return (
-    <div className="overflow-hidden rounded-lg border">
-      <table className="w-full text-sm">
-        <thead className="bg-muted/50">
-          <tr>
-            <th className="px-3 py-2 text-left text-xs font-medium">Jenis</th>
-            <th className="px-3 py-2 text-left text-xs font-medium">Material</th>
-            <th className="px-2 py-2 text-left text-xs font-medium">Qty / Pcs</th>
-            <th className="px-2 py-2 text-left text-xs font-medium">Satuan</th>
-            <th className="px-2 py-2 text-left text-xs font-medium">Stok Tersedia</th>
-            <th className="w-10" />
-          </tr>
-        </thead>
-        <tbody>
-          {bahan.map((b) => (
-            <tr key={b.key} className="border-t">
-              <td className="px-3 py-2">
-                <PilihJenis
-                  nilai={b.jenis}
-                  onUbah={(j) => ubahJenis(b.key, j)}
-                  namaBaris={b.nama || 'baru'}
-                />
-              </td>
-              <td className="px-3 py-2">
-                <Input
-                  value={b.nama}
-                  onChange={(e) => ubah(b.key, { nama: e.target.value })}
-                  placeholder={b.jenis === 'kain' ? 'Kain Rayon' : 'Label Brand'}
-                  aria-label="Nama bahan"
-                />
-              </td>
-              <td className="px-2 py-2">
-                <Input
-                  inputMode="decimal"
-                  value={b.perPcs}
-                  onChange={(e) => ubah(b.key, { perPcs: e.target.value })}
-                  placeholder={b.jenis === 'kain' ? '1.5' : '1'}
-                  aria-label={`Pemakaian per pcs ${b.nama || 'bahan baru'}`}
-                  className="w-20"
-                />
-              </td>
-              <td className="px-2 py-2">
-                <Input
-                  value={b.satuan}
-                  onChange={(e) => ubah(b.key, { satuan: e.target.value })}
-                  aria-label={`Satuan ${b.nama || 'bahan baru'}`}
-                  className="w-16"
-                />
-              </td>
-              <td className="px-2 py-2">
-                <Input
-                  inputMode="decimal"
-                  value={b.tersedia}
-                  onChange={(e) => ubah(b.key, { tersedia: e.target.value })}
-                  placeholder={b.jenis === 'kain' ? '120' : '500'}
-                  aria-label={`Stok tersedia ${b.nama || 'bahan baru'}`}
-                  className="w-24"
-                />
-              </td>
-              <td className="px-2 py-2">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label={`Hapus bahan ${b.nama || 'baru'}`}
-                  onClick={() => setBahan((lama) => lama.filter((x) => x.key !== b.key))}
-                >
-                  <Trash2 />
-                </Button>
-              </td>
-            </tr>
-          ))}
-
-          {bahan.length === 0 && (
-            <tr className="border-t">
-              <td colSpan={6} className="px-3 py-4 text-center text-xs text-muted-foreground">
-                Belum ada bahan. Tambahkan minimal satu baris.
-              </td>
-            </tr>
-          )}
-
-          {/* Satu tombol tambah untuk semua bahan — kain dan aksesori tidak lagi
-              dipisah jadi dua daftar dengan dua tombol. Jenisnya dipilih di
-              barisnya sendiri, jadi tidak perlu memutuskan dulu di atas. */}
-          <BarisTambah colSpan={6}>
-            <TombolTambah
-              label="Tambah Material"
-              onClick={() =>
-                setBahan((lama) => [
-                  ...lama,
-                  barisKosong<BahanForm>({
-                    jenis: 'kain',
-                    nama: '',
-                    perPcs: '',
-                    satuan: SATUAN_BAWAAN.kain,
-                    tersedia: '',
-                  }),
-                ])
-              }
-            />
-          </BarisTambah>
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-/**
- * Pisahkan baris form jadi kain dan aksesori untuk kartunya.
- *
- * Satu daftar baris di form, dua bentuk keluaran — dan bedanya nyata, bukan
- * sekadar beda label:
- *
- *   kain     → kebutuhan & stok PER WARNA, karena tiap warna dipotong dari
- *              gulungannya sendiri
- *   aksesori → satu angka untuk semua varian
- *
- * Karena itu penggabungan di form hanya menyatukan tampilannya, bukan artinya.
- * Baris kain yang salah jatuh ke cabang aksesori tidak memunculkan error apa
- * pun: di Prepare ia cuma muncul "All variations" dengan satu stok untuk semua
- * warna, dan angkanya terlihat masuk akal. Itu sebabnya fungsi ini dipisah dan
- * diekspor — supaya percabangannya bisa diperiksa, bukan cuma dilihat.
- *
- * Baris yang namanya kosong atau qty-nya tidak masuk akal dilewati, bukan
- * dianggap nol — baris setengah terisi itu wajar saat orang mengetik.
- *
- * Aturan yang sama berlaku untuk STOK, tapi akibatnya berbeda. Baris dengan stok
- * kosong TETAP ikut: kebutuhannya nyata dan tetap harus dihitung. Yang tidak
- * boleh adalah mengubah stok kosong jadi 0 — `angka('')` mengembalikan null,
- * dan `?? 0` di situ membuat kartunya langsung bertanda merah "Not Enough —
- * Short 145 pcs" seolah stoknya habis, padahal tidak ada yang tahu stoknya
- * berapa. Untuk baris kain angka itu bahkan menular ke SEMUA warna lewat
- * `perWarna`. Jadi yang dioper adalah `undefined`, dan `bahanKartu()` yang
- * memutuskan tampilannya ("Belum dicatat") — lihat `push()` di sana.
- *
- * Kode warna dipakai sebagai KUNCI `perWarna`, jadi pemanggilnya wajib
- * memastikan kodenya unik. Dua kode yang sama membuat satu entri menimpa entri
- * lain tanpa error — form menjaganya lewat `kodeUnik()`.
- */
 export function pisahBahan(
   bahan: BahanForm[],
   barisWarna: BarisWarna[]
@@ -778,230 +343,115 @@ export function pisahBahan(
 export default function FormProduksiBaru({
   terbuka,
   sumber,
-  tujuanApprove,
   onTutup,
   onSimpan,
+  geserKeluar,
 }: {
   terbuka: boolean;
   sumber: 'production' | 'whitelabel';
-  /**
-   * Label kolom setelah Propose di papan yang sedang dibuka. Di papan White
-   * Label bukan Prepare — usulan di sana langsung ke Invoice Logistic.
-   */
-  tujuanApprove?: string;
   onTutup: () => void;
-  onSimpan: (data: DataProduksiBaru) => void;
-}) {
-  const [productName, setProductName] = useState('');
-  const [designCode, setDesignCode] = useState('');
-  const [kategori, setKategori] = useState('');
-  const [batch, setBatch] = useState('B-04');
-  const [kategoriVendor, setKategoriVendor] = useState('');
-  const [namaVendor, setNamaVendor] = useState('Livou');
-  const [dateRequest, setDateRequest] = useState(hariIni());
-  const [pic, setPic] = useState<string>(PIC[0]);
-  const [warna, setWarna] = useState<WarnaForm[]>(awalWarna);
-  const [bahan, setBahan] = useState<BahanForm[]>(awalBahan);
-  const [error, setError] = useState('');
-  const [saranTerbuka, setSaranTerbuka] = useState(false);
   /**
-   * Nama produk yang terakhir mengisi form ini secara otomatis.
-   *
-   * Disimpan supaya pengguna tahu kenapa formnya tiba-tiba terisi — tanpa
-   * penanda, angka yang muncul sendiri di form sepanjang ini terbaca seperti
-   * ketikan sendiri, dan itu berbahaya saat yang mengisi tidak sadar angkanya
-   * dari katalog. Dikosongkan begitu salah satu field diubah sendiri.
+   * `draft` membedakan tombol Create dari Simpan form lama — keduanya membuat
+   * kartu di Propose dengan validasi yang sama. Create selalu draft: kartu
+   * masih bisa diedit di popupnya; Simpan di popup kartu yang menguncinya.
    */
-  const [terisiDari, setTerisiDari] = useState('');
+  onSimpan: (data: DataProduksiBaru, draft: boolean) => void;
+  /**
+   * Morph Geser: saat true, dialog ini keluar ke kiri (bukan fade+zoom
+   * bawaan). Dipakai HANYA pada penutupan lewat Create — penutupan lain
+   * (X, klik-di-luar) memakai animasi bawaan. Style-nya dipasang
+   * khusus pada render penutupan (`!terbuka`), jadi tidak pernah berjalan
+   * saat dialog masih terbuka.
+   */
+  geserKeluar?: boolean;
+}) {
+  const [query, setQuery] = useState('');
+  const [picked, setPicked] = useState<ProdukRegister | null>(null);
+  const [dropupTerbuka, setDropupTerbuka] = useState(false);
+  const [error, setError] = useState('');
 
   const opsiVendor = KATEGORI_VENDOR[sumber === 'production' ? 'production' : 'white_label'];
-
-  // Saran nama produk dari katalog Register. Dipakai hanya sebagai daftar
-  // saran: nama yang belum terdaftar tetap boleh diketik apa adanya, karena
-  // form ini juga dipakai untuk usulan yang produknya memang belum ada di
-  // Register.
-  const saran = useMemo(() => namaProduk(), []);
-
-  /**
-   * Isi seluruh form dari produk Register yang namanya cocok.
-   *
-   * Dipanggil saat pengguna memilih saran atau mengetik nama yang persis sama,
-   * BUKAN saat mengetik sebagian — mengisi form di tengah pengetikan berarti
-   * menimpa apa yang sudah diisi pengguna berdasarkan nama yang kebetulan
-   * berawalan sama.
-   *
-   * Yang dikembalikan: true kalau ada yang terisi, supaya pemanggilnya bisa
-   * memberi tahu pengguna bahwa formnya berubah. Pengisian yang diam-diam
-   * berbahaya di form sepanjang ini — angkanya terlihat seperti ketikan sendiri.
-   */
-  function isiOtomatis(nama: string) {
-    const produk = cariProduk(nama);
-    if (!produk) {
-      // Namanya berubah jadi tidak terdaftar, tapi form masih memegang angka
-      // produk SEBELUMNYA. Membiarkan begitu berarti ada yang sedang membuat
-      // produksi "Rowe Tee 2" sementara warna, ukuran, dan bahannya masih
-      // angka Rowe Tee — dan penandanya masih menyebut Rowe Tee, jadi
-      // ketidakcocokannya tidak kelihatan. Mengosongkan form lebih jujur:
-      // isinya hilang, tapi tidak pernah disalahartikan sebagai milik produk
-      // yang sedang diketik.
-      //
-      // Hanya kalau form sebelumnya memang diisi otomatis. Kalau belum, isi
-      // formnya milik pengguna sendiri, dan mengosongkannya di sini berarti
-      // menghapus kerjakannya.
-      if (terisiDari !== '') {
-        setDesignCode('');
-        setKategori('');
-        setKategoriVendor('');
-        setNamaVendor('Livou');
-        setWarna(awalWarna);
-        setBahan(awalBahan);
-        setTerisiDari('');
-      }
-      return false;
-    }
-
-    const sp = produk.spesifikasi;
-    const { warna: warnaBaru, bahan: bahanBaru } = isiDariProduk(sp);
-
-    setDesignCode(sp.designCode);
-    // Kategori diambil dari `produk.kategori`, bukan `sp.kategori` yang isinya
-    // sama persis. Dua-duanya ada di model, dan mengambil yang satu di sini
-    // sementara daftar Register membaca yang lain berarti: begitu katalog
-    // nanti punya produk yang kategorinya berbeda di dua tempat, tabel
-    // menampilkan satu dan form mengisi yang lain — tanpa error apa pun.
-    // Yang jadi rujukan adalah yang dilihat pengguna di daftar.
-    setKategori(produk.kategori);
-    setBatch(sp.batch);
-    setKategoriVendor(vendorCocok(sp.kategoriVendor, opsiVendor));
-    setNamaVendor(sp.namaVendor);
-    setWarna(warnaBaru);
-    setBahan(bahanBaru);
-    setError('');
-    setTerisiDari(produk.nama);
-    return true;
-  }
-
-  /**
-   * Setter yang sekaligus menghapus penanda "terisi otomatis".
-   *
-   * Dipakai untuk SETIAP field yang boleh diubah manual. Kenapa dibungkus,
-   * bukan mengandalkan `isiOtomatis` saja: penandanya ada supaya pengguna
-   * tahu angka di form datang dari katalog, bukan dari ketikan sendiri. Begitu
-   * ada satu angka yang diubah manual, penanda itu sudah tidak jujur — dia
-   * masih menyebut produk katalog padahal isinya campuran. Menghapus
-   * penandanya lebih jujur daripada menebak produk mana yang sebagian
-   * isinya masih cocok.
-   *
-   * Penanda tidak dihapus waktu program mengisi sendiri, karena di situ
-   * `terisiDari` baru ikut ditulis; pemanggil memakai setter ASLI di sana.
-   */
-  function tulisManual<T>(set: Dispatch<SetStateAction<T>>) {
-    return (nilai: SetStateAction<T>) => {
-      setTerisiDari('');
-      set(nilai);
-    };
-  }
-
-  const setDesignCodeManual = tulisManual(setDesignCode);
-  const setKategoriManual = tulisManual(setKategori);
-  const setBatchManual = tulisManual(setBatch);
-  const setKategoriVendorManual = tulisManual(setKategoriVendor);
-  const setNamaVendorManual = tulisManual(setNamaVendor);
-  const setWarnaManual = tulisManual(setWarna);
-  const setBahanManual = tulisManual(setBahan);
-
-  /**
-   * Dipanggil tiap kali nama produk berubah.
-   *
-   * Pengisian hanya terjadi saat namanya BENAR-BENAR cocok dengan produk yang
-   * terdaftar — dicek lewat `cariProduk`, bukan lewat kecocokan awalan.
-   */
-  function ubahNama(v: string) {
-    setProductName(v);
-    isiOtomatis(v);
-  }
-
-  // Total rencana pcs — angka yang sama dengan yang nanti tampil di kartu,
-  // dihitung dari baris varian, bukan diketik terpisah.
-  const totalPcs = warna.reduce(
-    (s, w) => s + UKURAN.reduce((a, u) => a + (angka(w.pcs[u] ?? '') ?? 0), 0),
-    0
+  const q = query.trim().toLowerCase();
+  const daftar = PRODUK_REGISTER.filter(
+    (p) =>
+      q === '' ||
+      `${p.nama} ${p.spesifikasi.designCode} ${p.kategori}`.toLowerCase().includes(q)
   );
 
   function reset() {
-    setProductName('');
-    setDesignCode('');
-    setKategori('');
-    setBatch('B-04');
-    setKategoriVendor('');
-    setNamaVendor('Livou');
-    setDateRequest(hariIni());
-    setPic(PIC[0]);
-    setWarna(awalWarna);
-    setBahan(awalBahan);
+    setQuery('');
+    setPicked(null);
+    setDropupTerbuka(false);
     setError('');
-    setSaranTerbuka(false);
-    setTerisiDari('');
   }
 
-  function simpan() {
-    if (productName.trim() === '') return setError('Product Name wajib diisi.');
-    if (designCode.trim() === '') return setError('Product / Design Code wajib diisi.');
-    if (kategoriVendor === '') return setError('Vendor Category wajib dipilih.');
-    if (totalPcs === 0) return setError('Isi qty minimal satu ukuran — total rencana masih 0 pcs.');
-    // Field Date Request bertipe `date` bisa dikosongkan, dan kartu tanpa
-    // tanggal akan menampilkan "Request " dengan nilai kosong di papan. Karena
-    // `tanggalTampil()` sengaja TIDAK mengarang tanggal, yang kosong harus
-    // ditolak di sini — bukan ditambal diam-diam.
-    if (dateRequest.trim() === '') return setError('Date Request wajib diisi.');
+  function pilih(p: ProdukRegister) {
+    setPicked(p);
+    setDropupTerbuka(false);
+    setError('');
+  }
 
+  function hapusPilihan() {
+    setPicked(null);
+    setQuery('');
+    setDropupTerbuka(true);
+  }
+
+  function buat() {
+    if (!picked) return;
+    const sp = picked.spesifikasi;
+    const { warna: warnaForm, bahan: bahanForm } = isiDariProduk(sp);
+
+    // Konversi yang sama dengan `simpan()` form lama: warna tanpa qty dibuang,
+    // kode bentrok diselesaikan `kodeUnik`, bahan dipisah `pisahBahan`.
     const barisWarna: BarisWarna[] = [];
-    // Kode yang sudah terpakai di form ini, supaya dua warna berbeda tidak
-    // mendapat kode yang sama — lihat `kodeUnik`.
     const kodeDipakai = new Set<string>();
-    for (const w of warna) {
+    for (const w of warnaForm) {
       const nama = w.nama.trim();
       if (nama === '') continue;
       const pcs = UKURAN.map((u) => ({ ukuran: u, qty: angka(w.pcs[u] ?? '') ?? 0 })).filter(
         (p) => p.qty > 0
       );
       if (pcs.length === 0) continue;
-      // `kodeUnik` mencatat kodenya sendiri — jangan ditambahkan lagi di sini.
       const kode = kodeUnik(nama, w.kode, kodeDipakai);
       barisWarna.push({ nama, kode, pcs });
     }
     if (barisWarna.length === 0) {
-      return setError('Isi minimal satu warna beserta qty per ukurannya.');
+      setError('Produk ini belum punya rencana warna & ukuran di Register.');
+      return;
     }
 
-    const { kain: kainSiap, aksesori: aksesoriSiap } = pisahBahan(bahan, barisWarna);
-
-    if (kainSiap.length === 0 && aksesoriSiap.length === 0) {
-      return setError('Isi minimal satu bahan.');
+    const { kain, aksesori } = pisahBahan(bahanForm, barisWarna);
+    if (kain.length === 0 && aksesori.length === 0) {
+      setError('Produk ini belum punya daftar bahan di Register.');
+      return;
     }
 
-    // Label sengaja TIDAK diisi dari form ini: stok label dicatat per ukuran di
-    // gudang, dan mengarang angkanya di sini akan membuat badge "Ready" muncul
-    // berdasarkan stok yang tidak pernah ada. Selama belum dicatat, barisnya
-    // dilewati — lihat komentar di bahanKartu().
+    // Label sengaja TIDAK diisi dari picker ini: stok label dicatat per ukuran
+    // di gudang, dan mengarang angkanya di sini akan membuat badge "Ready"
+    // muncul berdasarkan stok yang tidak pernah ada. Selama belum dicatat,
+    // barisnya dilewati — lihat komentar di bahanKartu().
     const labelTersedia: Record<string, number> = {};
+    const pic = PIC[0];
 
-    onSimpan({
-      productName: productName.trim(),
-      designCode: designCode.trim(),
-      kategori: kategori.trim() || '—',
-      batch: batch.trim() || 'B-00',
-      kategoriVendor,
-      namaVendor: namaVendor.trim() || '—',
-      dateRequest: tanggalTampil(dateRequest),
-      pic,
-      inisial: inisialDari(pic) || '—',
-      warna: barisWarna,
-      labelTersedia,
-      aksesori: aksesoriSiap,
-      kain: kainSiap,
-    });
-    reset();
+    onSimpan(
+      {
+        productName: picked.nama,
+        designCode: sp.designCode,
+        kategori: picked.kategori,
+        batch: sp.batch || 'B-00',
+        kategoriVendor: vendorCocok(sp.kategoriVendor, opsiVendor),
+        namaVendor: sp.namaVendor || '—',
+        dateRequest: tanggalTampil(hariIni()),
+        pic,
+        inisial: inisialDari(pic) || '—',
+        warna: barisWarna,
+        labelTersedia,
+        aksesori,
+        kain,
+      },
+      true
+    );
   }
 
   return (
@@ -1014,204 +464,152 @@ export default function FormProduksiBaru({
         }
       }}
     >
-      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-[820px]">
+      <DialogContent
+        // Dialog SEGEDE FOTO (varian J, pilihan fany 2026-10-30): foto 4:5
+        // h-72 = 230px lebar, + padding dialog 24px kiri-kanan = 278px.
+        // Search, foto, dan footer semuanya 230px — satu kolom rapi.
+        className="overflow-visible sm:max-w-[278px]"
+        style={
+          !terbuka && geserKeluar
+            ? { animation: 'geser-keluar 280ms cubic-bezier(0.22,1,0.36,1)' }
+            : undefined
+        }
+      >
         <DialogHeader>
           <DialogTitle className="text-base">Tambah Produksi</DialogTitle>
-          <DialogDescription className="text-xs">
-            Usulan baru di stage Propose. Kartunya pindah ke {tujuanApprove ?? 'stage berikutnya'}{' '}
-            setelah di-approve.
-          </DialogDescription>
         </DialogHeader>
 
-        <form
-          className="space-y-5"
-          onSubmit={(e) => {
-            e.preventDefault();
-            simpan();
-          }}
-        >
-          {/* ── Identitas produk ─────────────────────────────────────── */}
-          <div className="grid gap-4 sm:grid-cols-3">
-            <div className="space-y-2">
-              <Label htmlFor="baru-nama">Product Name</Label>
-              {/* Isian + daftar saran, bukan dropdown tertutup.
-                  Nama produk yang belum terdaftar di Register tetap boleh
-                  diketik: form ini juga tempat usulan yang produknya memang
-                  belum ada. Daftar saran cuma mempercepat yang sudah ada —
-                  memilihnya mengisi seluruh form di bawahnya.
+        {/* Dropdown membuka KE ATAS (bottom-full): panelnya menempel di atas
+            bar, bukan di bawahnya. `overflow-visible` di DialogContent wajib —
+            tanpa itu panel yang menjulur ke atas dialog terpotong. Daftar
+            dibuka oleh KLIK di bar cari atau oleh ketikan, BUKAN oleh fokus:
+            `autoFocus` di isian membuat fokus langsung terjadi saat popup
+            muncul, jadi membuka lewat `onFocus` berarti daftarnya sudah
+            terbuka sebelum pengguna menyentuh apa pun (diubah atas
+            permintaan pemilik 2026-10-27). Daftar memakai `onMouseDown` +
+            `preventDefault`, bukan `onClick`: tanpa itu, isian di atasnya
+            kehilangan fokus lebih dulu (`onBlur` menutup daftarnya), dan
+            kliknya tidak pernah sampai ke tombol ini. */}
+        <div className="relative">
+          <div className="flex h-11 items-center gap-2 rounded-full border bg-background px-4 focus-within:ring-2 focus-within:ring-ring/30">
+            <Search className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+            {picked ? (
+              <>
+                <span className="min-w-0 flex-1 truncate text-sm font-semibold">
+                  {picked.nama}
+                </span>
+                <button
+                  type="button"
+                  aria-label="Hapus pilihan"
+                  onClick={hapusPilihan}
+                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground hover:text-foreground"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </>
+            ) : (
+              <Input
+                autoFocus
+                value={query}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  setDropupTerbuka(true);
+                }}
+                onClick={() => setDropupTerbuka(true)}
+                onBlur={() => setDropupTerbuka(false)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && daftar.length > 0) pilih(daftar[0]);
+                  if (e.key === 'Escape' && dropupTerbuka) {
+                    // Tutup dropdown dulu, bukan dialognya: hentikan di sini
+                    // supaya Escape bawaan dialog tidak ikut menutup popup.
+                    e.stopPropagation();
+                    setDropupTerbuka(false);
+                  }
+                }}
+                placeholder="Cari nama produk…"
+                aria-label="Cari nama produk"
+                className="h-full border-0 bg-transparent px-0 shadow-none focus-visible:ring-0"
+              />
+            )}
+          </div>
 
-                  `onBlur` yang menutup daftarnya, bukan `onChange`: menutup
-                  saat mengetik membuat saran hilang begitu satu huruf
-                  terketik, dan justru di saat itulah daftarnya dibutuhkan. */}
-              <div className="relative">
-                <Input
-                  id="baru-nama"
-                  value={productName}
-                  onChange={(e) => ubahNama(e.target.value)}
-                  onBlur={() => setSaranTerbuka(false)}
-                  onFocus={() => setSaranTerbuka(true)}
-                  placeholder="Celeste Dress"
-                  autoComplete="off"
-                />
-                {saranTerbuka && productName.trim() !== '' && (
-                  <SaranProduk
-                    saran={saran.filter((n) =>
-                      n.toLowerCase().includes(productName.trim().toLowerCase())
-                    )}
-                    onPilih={(n) => {
-                      // Lewat `ubahNama`, bukan `setProductName` langsung:
-                      // memilih saran dan mengetik nama yang sama persis harus
-                      // mengisi form dengan cara yang sama.
-                      ubahNama(n);
-                      setSaranTerbuka(false);
-                    }}
-                  />
+          {dropupTerbuka && !picked && (
+            <div className="absolute bottom-full left-0 right-0 z-50 mb-2 overflow-hidden rounded-lg border bg-popover shadow-md">
+              <div className="max-h-60 overflow-y-auto">
+                {daftar.length === 0 ? (
+                  <p className="px-3 py-3 text-sm text-muted-foreground">
+                    Produk tidak ditemukan.
+                  </p>
+                ) : (
+                  daftar.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        pilih(p);
+                      }}
+                      className="flex w-full flex-col items-start gap-0.5 px-3 py-2 text-left hover:bg-accent hover:text-accent-foreground"
+                    >
+                      {/* Baris hasil DITUMPUK (nama di atas, kode di bawah):
+                          dialog cuma 278px — nama + kode sebaris tidak muat
+                          dan nama akan terpotong saat dicari (varian J). */}
+                      <span className="text-sm font-medium">{p.nama}</span>
+                      <span className="text-xs text-muted-foreground">
+                        {p.spesifikasi.designCode} • {p.kategori}
+                      </span>
+                    </button>
+                  ))
                 )}
               </div>
             </div>
+          )}
+        </div>
 
-            <div className="space-y-2">
-              <Label htmlFor="baru-kode">Product / Design Code</Label>
-              <Input
-                id="baru-kode"
-                value={designCode}
-                onChange={(e) => setDesignCodeManual(e.target.value)}
-                placeholder="CSC-DRS-31"
-              />
-            </div>
-
-            <div className="space-y-2">
-              <Label htmlFor="baru-kategori">Category</Label>
-              <Input
-                id="baru-kategori"
-                value={kategori}
-                onChange={(e) => setKategoriManual(e.target.value)}
-                placeholder="Dress"
-              />
-            </div>
-
-            <div className="space-y-2">
-              <Label htmlFor="baru-batch">Batch</Label>
-              <Input
-                id="baru-batch"
-                value={batch}
-                onChange={(e) => setBatchManual(e.target.value)}
-                placeholder="B-04"
-              />
-            </div>
-
-            <div className="space-y-2">
-              <Label htmlFor="baru-vendor-kategori">Vendor Category</Label>
-              <Select
-                value={kategoriVendor}
-                onValueChange={(v) => setKategoriVendorManual(v ?? '')}
-              >
-                <SelectTrigger id="baru-vendor-kategori" className="w-full">
-                  <SelectValue placeholder="Pilih kategori" />
-                </SelectTrigger>
-                <SelectContent>
-                  {opsiVendor.map((o) => (
-                    <SelectItem key={o.value} value={o.label}>
-                      {o.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-
-            <div className="space-y-2">
-              <Label htmlFor="baru-vendor">Vendor / CMT</Label>
-              <Input
-                id="baru-vendor"
-                value={namaVendor}
-                onChange={(e) => setNamaVendorManual(e.target.value)}
-                placeholder="Livou"
-              />
-            </div>
-
-            <div className="space-y-2">
-              <Label htmlFor="baru-tanggal">Date Request</Label>
-              <Input
-                id="baru-tanggal"
-                type="date"
-                value={dateRequest}
-                onChange={(e) => setDateRequest(e.target.value)}
-              />
-            </div>
-
-            <div className="space-y-2">
-              <Label htmlFor="baru-pic">PIC</Label>
-              <Select value={pic} onValueChange={(v) => setPic(v ?? PIC[0])}>
-                <SelectTrigger id="baru-pic" className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {PIC.map((p) => (
-                    <SelectItem key={p} value={p}>
-                      {p}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+        {/* Foto produk DI TENGAH (4:5), muncul saat produk dipilih —
+            varian J, pilihan fany 2026-10-30 setelah membandingkan 10
+            varian (mockup A–J). Foto dummy gradasi netral — kartu belum
+            punya field foto, sama seperti foto dummy di dialog kartu.
+            Brand sengaja TIDAK ditampilkan di sini: `kartuBaru` menulis
+            brand 'CASSCA' apa adanya, jadi menampilkan brand Register di
+            picker berarti menjanjikan brand yang tidak tampil di kartu.
+            Rasio 4:5 (fany 2026-10-30, menggantikan 9:16 varian A): tinggi
+            dikunci (h-72) dan lebar mengikuti rasio = 230px, selebar isi
+            dialog — pill designCode/kategori muat sebaris. Tulisan produk
+            (nama + pill) OVERLAY di foto, seperti foto panel 1 di dialog
+            kartu. Kolom info (Warna / Total plan / Bahan) TIDAK ada —
+            ringkasan itu hanya hidup di varian samping (B/C). */}
+        {picked && (
+          <div className="relative mx-auto aspect-[4/5] h-72 overflow-hidden rounded-xl bg-gradient-to-br from-stone-300 to-stone-500">
+            <span className="absolute inset-0 flex items-center justify-center text-7xl font-extrabold text-white/85">
+              {picked.nama[0]}
+            </span>
+            <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/70 via-black/40 to-transparent px-3 pb-3 pt-12">
+              <div className="text-base font-bold leading-tight text-white">{picked.nama}</div>
+              <div className="mt-1.5 flex flex-wrap gap-1.5">
+                <span className="rounded-full border border-white/40 bg-white/15 px-2 py-0.5 font-mono text-xs font-medium text-white">
+                  {picked.spesifikasi.designCode}
+                </span>
+                <span className="rounded-full border border-white/40 bg-white/15 px-2 py-0.5 text-xs font-medium text-white">
+                  {picked.kategori}
+                </span>
+              </div>
             </div>
           </div>
+        )}
 
-          {/* ── Rencana warna & ukuran ───────────────────────────────── */}
-          <section className="space-y-3">
-            <div>
-              <h3 className="text-sm font-semibold">Color &amp; Size Plan</h3>
-              <p className="text-xs text-muted-foreground">
-                Isi qty per ukuran. Total rencana {totalPcs} PCS.
-              </p>
-            </div>
+        {error !== '' && <p className="text-xs text-destructive">{error}</p>}
 
-            <TabelWarna warna={warna} setWarna={setWarnaManual} />
-          </section>
-
-          {/* ── Bahan ────────────────────────────────────────────────── */}
-          <section className="space-y-3">
-            <div>
-              <h3 className="text-sm font-semibold">Material Requirements (BOM)</h3>
-              <p className="text-xs text-muted-foreground">
-                Bahan yang dibutuhkan produksi ini. Stok tersedia dipakai untuk menandai baris
-                yang masih kurang.
-              </p>
-            </div>
-
-            <TabelBahan bahan={bahan} setBahan={setBahanManual} />
-          </section>
-
-          {error && (
-            <p className="text-sm text-red-600" role="alert">
-              {error}
-            </p>
-          )}
-
-          {/* Penanda bahwa formnya terisi dari katalog, bukan diketik.
-              Tanpa ini, angka yang muncul sendiri di form sepanjang ini
-              terbaca seperti ketikan sendiri — dan yang mengisi jadi tidak
-              tahu bahwa angkanya masih bisa (dan mungkin perlu) disesuaikan. */}
-          {terisiDari && (
-            <p className="text-xs text-muted-foreground">
-              Terisi otomatis dari produk <span className="font-medium">{terisiDari}</span> di
-              Register. Semua isian di atas masih bisa diubah.
-            </p>
-          )}
-
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => {
-                reset();
-                onTutup();
-              }}
-            >
-              Batal
-            </Button>
-            <Button type="submit">Simpan</Button>
-          </DialogFooter>
-        </form>
+        {/* Footer TANPA garis dan tanpa band abu-abu (fany 2026-10-30).
+            Override lokal di sini saja — komponen shared DialogFooter
+            sengaja TIDAK diubah supaya dialog lain tetap bergaris.
+            Tombol Batal DIHAPUS (fany 2026-10-30): tombol X di pojok
+            sudah untuk membatalkan — footer tinggal Create. */}
+        <DialogFooter className="border-t-0 bg-transparent">
+          <Button type="button" disabled={!picked} onClick={buat}>
+            Create
+          </Button>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   );
