@@ -36,12 +36,17 @@ const TIPE_LABEL = {
 const JENIS_LABEL = {
   roll: 'Roll',
   ecer: 'Ecer',
+  'benang jahit': 'Benang Jahit',
+  'benang obras': 'Benang Obras',
   'hak kait': 'Hak Kait',
   kancing: 'Kancing',
   resleting: 'Resleting',
   karet: 'Karet',
   label: 'Label',
   renda: 'Renda',
+  pita: 'Pita',
+  'kain keras': 'Kain Keras',
+  'kain furing': 'Kain Furing',
   'kain pelapis': 'Kain Pelapis',
 };
 
