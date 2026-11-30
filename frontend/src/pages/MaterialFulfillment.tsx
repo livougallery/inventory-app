@@ -1,11 +1,11 @@
 import { useMemo, useState } from 'react';
-import BannerPratinjau from '@/components/BannerPratinjau';
 import TabelPratinjau, { type KolomPratinjau } from '@/components/TabelPratinjau';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import PapanPo, { type StatePapanPo } from './material-fulfillment/PapanPo';
 import FormPoBaru from './material-fulfillment/FormPoBaru';
 import type { AksiPo } from './material-fulfillment/PopupPo';
 import type { KartuPo, StagePapan } from './material-fulfillment/data-po';
+import type { PesanDiskusi } from './production-fulfillment/data-kanban';
 import {
   KARTU_PO,
   PAPAN_PO,
@@ -93,6 +93,37 @@ export function gabungKartu(
   return [...bawaan, ...baru].map((k) => sunting[k.id] ?? k);
 }
 
+/**
+ * Cap waktu untuk entri diskusi, sudah berbentuk tampil ("26 Okt 2026",
+ * "15:40") — pola yang sama dengan `PapanFulfillment.tsx`: jam dirakit
+ * manual, bukan `toLocaleTimeString('id-ID')`, karena pemisah jam di locale
+ * itu bertitik ("15.40") di sebagian runtime, dan bubble chat harus membaca
+ * "15:40" di mana pun.
+ */
+function capWaktu(): { tanggal: string; jam: string } {
+  const d = new Date();
+  const jam = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  const tanggal = d.toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' });
+  return { tanggal, jam };
+}
+
+function idEntri(awalan: string): string {
+  return `${awalan}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+/** Satu entri breaker "pindah stage" untuk diskusi kartu ini. */
+function breakerPindah(teks: string): PesanDiskusi {
+  const { tanggal, jam } = capWaktu();
+  return {
+    id: idEntri('b'),
+    tipe: 'breaker',
+    pengirim: 'Kamu',
+    teks: `${teks} • ${tanggal} · ${jam}`,
+    waktu: jam,
+    tanggal,
+  };
+}
+
 export default function MaterialFulfillment({
   kartuAwal = [],
 }: {
@@ -163,18 +194,56 @@ export default function MaterialFulfillment({
           const sekarang = stageKartu(k.id, semua, lama.pindah, PAPAN_PO);
           const i = PAPAN_PO.findIndex((s) => s.id === sekarang);
           const tujuan = PAPAN_PO[i + 1];
-          return tujuan
-            ? { ...lama, pindah: { ...lama.pindah, [k.id]: tujuan.id }, terbukaId: null }
-            : lama;
+          if (!tujuan) return lama;
+          // Jejak di diskusi, pola yang sama dengan Production: pindah stage
+          // meninggalkan breaker ("Pindah ke Approved."), jadi percakapan
+          // kartu mencatat kapan ia bergerak. Ditulis bersama perpindahan —
+          // dua pembaruan berurutan atas kartu yang sama akan saling menimpa
+          // diskusinya.
+          const entri = breakerPindah(`Pindah ke ${tujuan.label}.`);
+          return {
+            ...lama,
+            pindah: { ...lama.pindah, [k.id]: tujuan.id },
+            terbukaId: null,
+            sunting: {
+              ...lama.sunting,
+              [k.id]: { ...k, diskusi: [...(k.diskusi ?? []), entri] },
+            },
+          };
         }),
       selesaikan: (k) =>
-        setState((lama) => ({
-          ...lama,
-          pindah: { ...lama.pindah, [k.id]: 'selesai' },
-          terbukaId: null,
-        })),
+        setState((lama) => {
+          const entri = breakerPindah('Pindah ke Completed.');
+          return {
+            ...lama,
+            pindah: { ...lama.pindah, [k.id]: 'selesai' },
+            terbukaId: null,
+            sunting: {
+              ...lama.sunting,
+              [k.id]: { ...k, diskusi: [...(k.diskusi ?? []), entri] },
+            },
+          };
+        }),
       simpan: (k) =>
         setState((lama) => ({ ...lama, sunting: { ...lama.sunting, [k.id]: k } })),
+      kirimDiskusi: (k, teks) => {
+        const { tanggal, jam } = capWaktu();
+        const entri: PesanDiskusi = {
+          id: idEntri('d'),
+          tipe: 'pesan',
+          pengirim: 'Kamu',
+          teks,
+          waktu: jam,
+          tanggal,
+        };
+        setState((lama) => ({
+          ...lama,
+          sunting: {
+            ...lama.sunting,
+            [k.id]: { ...k, diskusi: [...(k.diskusi ?? []), entri] },
+          },
+        }));
+      },
     }),
     [semua]
   );
@@ -262,8 +331,9 @@ export default function MaterialFulfillment({
 
   return (
     <div className="space-y-4">
-      <BannerPratinjau modul="Material Fulfillment" bentuk="papan" />
-
+      {/* Banner "belum terhubung ke database" DIHAPUS dari papan ini
+          (fany 2026-11-10): deskripsi panjang bikin tampilan tidak bersih.
+          Komponen BannerPratinjau-nya sendiri tetap ada untuk halaman lain. */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold tracking-tight">Material Fulfillment</h1>
