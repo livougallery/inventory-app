@@ -293,9 +293,6 @@ export function IsiFormPoBaru({
         <p className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
           Workcode
         </p>
-        <p className="text-[11px] text-muted-foreground">
-          Satu baris satu workcode. Boleh kosong — koneksi ke produksi ditunda.
-        </p>
         <div className="overflow-hidden rounded-lg border">
           <table className="w-full text-sm">
             <tbody>
