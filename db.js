@@ -609,7 +609,7 @@ async function bootstrapSchema(schemaName) {
       ADD CONSTRAINT raw_materials_jenis_check CHECK(
         jenis IS NULL OR
         (tipe = 'kain' AND jenis IN ('roll','ecer')) OR
-        (tipe = 'aksesoris' AND jenis IN ('hak kait','kancing','resleting','karet','label','renda','kain pelapis'))
+        (tipe = 'aksesoris' AND jenis IN ('hak kait','kancing','resleting','karet','label','renda','kain pelapis','benang jahit','benang obras','pita','kain keras','kain furing'))
       );
   `);
 
