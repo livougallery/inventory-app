@@ -5,6 +5,7 @@
   "main": "index.js",
   "scripts": {
     "start": "node index.js",
+    "build": "npm --prefix frontend install && npm --prefix frontend run build",
     "test": "jest",
     "test:watch": "jest --watch",
     "build:vendor": "esbuild scripts/tanstack-entry.js --bundle --format=iife --target=es2019 --minify --outfile=public/vendor/tanstack-table.js"
@@ -16,9 +17,7 @@
   "dependencies": {
     "@tanstack/table-core": "^9.1.2",
     "bcryptjs": "^3.0.3",
-    "better-sqlite3": "^12.11.1",
     "connect-pg-simple": "^10.0.0",
-    "connect-sqlite3": "^0.9.16",
     "dotenv": "^17.4.2",
     "ejs": "^6.0.1",
     "express": "^5.2.1",

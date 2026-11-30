@@ -206,6 +206,16 @@ async function bootstrapSchema(schemaName) {
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     );
 
+    -- Lookup lokasi barang (tiket 11f). Mengikuti bentuk currencies/negara:
+    -- id SERIAL, nama unik case-insensitive lewat index di bawah, flag aktif,
+    -- timestamp. Dua nilai saja: Gudang (Livou HQ Office) dan Konveksi.
+    CREATE TABLE IF NOT EXISTS ${t('locations')} (
+      id SERIAL PRIMARY KEY,
+      nama TEXT NOT NULL,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
+
     CREATE TABLE IF NOT EXISTS ${t('purchase_orders')} (
       id SERIAL PRIMARY KEY,
       vendor_id INTEGER NOT NULL REFERENCES ${t('vendors')}(id),
@@ -429,11 +439,12 @@ async function bootstrapSchema(schemaName) {
     CREATE TABLE IF NOT EXISTS ${t('product_bom')} (
       id SERIAL PRIMARY KEY,
       variant_id INTEGER NOT NULL REFERENCES ${t('product_variants')}(id) ON DELETE CASCADE,
-      raw_material_id INTEGER NOT NULL REFERENCES ${t('raw_materials')}(id),
+      raw_material_id INTEGER REFERENCES ${t('raw_materials')}(id),
       qty_per_pcs REAL NOT NULL DEFAULT 0,
       catatan TEXT DEFAULT '',
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      no_need INTEGER DEFAULT NULL
     );
 
     CREATE INDEX IF NOT EXISTS idx_product_photos_product ON ${t('product_photos')}(product_id);
@@ -444,6 +455,11 @@ async function bootstrapSchema(schemaName) {
     -- tidak boleh diawali skema: Postgres menolak nama index yang dikualifikasi,
     -- dan letaknya sudah ditentukan oleh skema tabelnya.
     CREATE UNIQUE INDEX IF NOT EXISTS uq_negara_nama ON ${t('negara')}(LOWER(nama));
+
+    -- Sama dengan negara: nama index TIDAK boleh diawali skema, dan keunikan
+    -- case-insensitive ini yang membuat "Gudang" dan "GUDANG" tidak bisa hidup
+    -- berdampingan. Itu alasan utama lokasi berupa lookup, bukan teks bebas.
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_locations_nama ON ${t('locations')}(LOWER(nama));
   `);
 
   // Migrasi kolom tambahan (idempotent) — untuk tabel yang sudah terlanjur dibuat
@@ -461,7 +477,254 @@ async function bootstrapSchema(schemaName) {
     ALTER TABLE ${t('purchase_orders')} ADD COLUMN IF NOT EXISTS flow_transaksi TEXT DEFAULT '';
     ALTER TABLE ${t('purchase_imports')}
       ADD COLUMN IF NOT EXISTS negara_id INTEGER REFERENCES ${t('negara')}(id);
+
+    -- ===== Tiket 11f: lokasi barang =====
+    -- Nullable dan TANPA backfill: semua 7 material hari ini tidak punya
+    -- lokasi, dan menebaknya lebih buruk daripada mengosongkannya.
+    ALTER TABLE ${t('raw_materials')}
+      ADD COLUMN IF NOT EXISTS lokasi_id INTEGER REFERENCES ${t('locations')}(id);
+
+    -- ===== Tiket 11e: kategori + jenis =====
+    -- CATATAN: jangan pakai backtick di komentar SQL ini — komentar ini hidup
+    -- di dalam template literal JS, dan satu backtick mengakhiri stringnya
+    -- lebih awal. Baris inilah yang pernah membuat db.js gagal di-parse.
+    --
+    -- jenis murni aditif dan nullable — aman.
+    ALTER TABLE ${t('raw_materials')} ADD COLUMN IF NOT EXISTS jenis TEXT;
+
+    -- tipe TETAP jadi kolom Kategori (tiga nilai baru), bukan diganti kolom
+    -- lain. Menambah kolom kategori terpisah akan membuat dua sumber
+    -- kebenaran untuk satu hal — drift yang justru dihapus tiket 10 — karena
+    -- TIPE_LABEL dan EDITABLE_FIELDS (dan view EJS yang masih hidup) semua
+    -- membaca kolom tipe.
+    --
+    -- Nilai lama diselamatkan dulu ke tipe_asli SEBELUM ditulis ulang, supaya
+    -- jalan pulangnya ada: tanpa ini, migrasi yang meleset tidak bisa
+    -- dikembalikan kecuali dari backup.
+    ALTER TABLE ${t('raw_materials')} ADD COLUMN IF NOT EXISTS tipe_asli TEXT;
+    UPDATE ${t('raw_materials')} SET tipe_asli = tipe WHERE tipe_asli IS NULL;
   `);
+
+  // Ganti CHECK `tipe` dari empat nilai lama ke tiga nilai baru.
+  //
+  // DROP dan ADD harus satu transaksi: kalau dipisah, baris yang sudah ada
+  // sempat melanggar constraint baru dan Postgres menolak.
+  //
+  // Nama constraint dicari, bukan ditebak. CREATE TABLE menuliskannya inline
+  // sehingga Postgres menamainya sendiri, dan nama itu berubah bila tabelnya
+  // berada di skema berbeda (skema `test` vs produksi) — menebak
+  // 'raw_materials_tipe_check' akan gagal di salah satunya.
+  // Isi dua lokasi. Idempoten berkat ON CONFLICT — seeding ini tidak boleh
+  // menggandakan baris pada boot kedua.
+  await db.exec(`
+    INSERT INTO ${t('locations')} (nama) VALUES
+      ('Gudang (Livou HQ Office)'), ('Konveksi')
+    ON CONFLICT DO NOTHING;
+  `);
+
+  // Pindahkan `tipe` ke tiga nilai baru.
+  //
+  // Urutannya TIDAK bisa dibalik dan harus SATU transaksi:
+  //   - UPDATE dulu → melanggar CHECK lama (kain_roll ditolak untuk 'kain').
+  //   - DROP+ADD CHECK dulu → melanggar CHECK baru (baris masih 'kain_roll').
+  // Keduanya gagal sendiri-sendiri; bersama-sama berhasil.
+  //
+  // Nama constraint dicari, bukan ditebak: CREATE TABLE menuliskannya inline
+  // sehingga Postgres yang menamai, dan namanya beda antara skema `test` dan
+  // produksi. Nama constraint juga TIDAK boleh diawali skema — jebakan yang
+  // sama dengan index.
+  const cek = await db.query(`
+    SELECT c.conname FROM pg_constraint c
+     JOIN pg_class r ON r.oid = c.conrelid
+     JOIN pg_namespace n ON n.oid = r.relnamespace
+    WHERE r.relname = 'raw_materials' AND n.nspname = $1
+      AND c.contype = 'c'
+      AND pg_get_constraintdef(c.oid) LIKE '%kain_roll%'
+  `, [schemaName && schemaName !== 'public' ? schemaName : 'public']);
+
+  for (const baris of cek.rows) {
+    await db.exec(`
+      BEGIN;
+      ALTER TABLE ${t('raw_materials')} DROP CONSTRAINT "${baris.conname}";
+      UPDATE ${t('raw_materials')} SET tipe = 'kain'
+       WHERE tipe IN ('kain_roll', 'kain_ecer');
+      ALTER TABLE ${t('raw_materials')}
+        ADD CONSTRAINT raw_materials_tipe_check CHECK(tipe IN ('kain','aksesoris','cmt_cost'));
+      COMMIT;
+    `);
+  }
+
+  // Backfill jenis. Hanya untuk kain, karena itu satu-satunya pemetaan yang
+  // mekanis: kain_roll → roll, kain_ecer → ecer.
+  //
+  // Aksesoris TIDAK di-backfill. Jenis aksesoris tidak bisa ditebak dari
+  // `tipe` — "Kancing Test" kebetulan bisa, tetapi "Tmp" (id 7) tidak
+  // memberi tahu apa pun. Menebak di sini akan mengisi kolom dengan nilai
+  // yang terlihat sah padahal karangan, dan karangan lebih sulit ditemukan
+  // daripada NULL.
+  //
+  // cmt_cost juga tidak di-backfill: Product Fulfillment memang tidak punya
+  // Jenis (keputusan owner 4 September).
+  //
+  // `tipe_asli` yang jadi acuan, bukan `tipe` — setelah backfill kategori di
+  // atas, nilai 'kain_roll' sudah tidak ada lagi di `tipe`.
+  await db.exec(`
+    UPDATE ${t('raw_materials')} SET jenis = 'roll'
+     WHERE jenis IS NULL AND tipe_asli = 'kain_roll';
+    UPDATE ${t('raw_materials')} SET jenis = 'ecer'
+     WHERE jenis IS NULL AND tipe_asli = 'kain_ecer';
+  `);
+
+  // Koreksi data yang diminta owner, 4 September:
+  //   > material label livou tolong perbaiki harusnya jenis label
+  //
+  // "Label Livou" (id 5) tersimpan sebagai kain_roll — label yang salah
+  // masuk kategori kain. Ini koreksi kesalahan input, bukan pemetaan
+  // mekanis, karenanya ditulis terpisah dan di-assert per id.
+  await db.exec(`
+    UPDATE ${t('raw_materials')} SET tipe = 'aksesoris', jenis = 'label'
+     WHERE id = 5 AND nama = 'Label Livou';
+  `);
+
+  // CHECK untuk `jenis`: daftar tetap, dan Jenis terikat pada kategori.
+  // 'roll'/'ecer' hanya untuk kain; tujuh nilai aksesoris hanya untuk
+  // aksesoris; cmt_cost tidak punya Jenis sama sekali.
+  //
+  // Dicari lalu diganti, bukan cuma ditambah: kalau cuma ADD, boot kedua
+  // menambah constraint kedua dengan nama lain dan keduanya berlaku.
+  const cekJenis = await db.query(`
+    SELECT c.conname FROM pg_constraint c
+     JOIN pg_class r ON r.oid = c.conrelid
+     JOIN pg_namespace n ON n.oid = r.relnamespace
+    WHERE r.relname = 'raw_materials' AND n.nspname = $1
+      AND c.contype = 'c'
+      AND pg_get_constraintdef(c.oid) LIKE '%jenis%'
+  `, [schemaName && schemaName !== 'public' ? schemaName : 'public']);
+
+  for (const baris of cekJenis.rows) {
+    await db.exec(`ALTER TABLE ${t('raw_materials')} DROP CONSTRAINT "${baris.conname}"`);
+  }
+  await db.exec(`
+    ALTER TABLE ${t('raw_materials')}
+      ADD CONSTRAINT raw_materials_jenis_check CHECK(
+        jenis IS NULL OR
+        (tipe = 'kain' AND jenis IN ('roll','ecer')) OR
+        (tipe = 'aksesoris' AND jenis IN ('hak kait','kancing','resleting','karet','label','renda','kain pelapis','benang jahit','benang obras','pita','kain keras','kain furing'))
+      );
+  `);
+
+  // BOM juga perlu menyimpan keputusan eksplisit bahwa satu jenis bahan memang
+  // tidak digunakan. Baris itu tidak punya material, jadi FK harus nullable.
+  // Idempoten untuk skema yang sudah ada sebelum kolom ini.
+  //
+  // `jenis` ikut disimpan di barisnya sendiri, bukan dibaca dari
+  // `raw_materials` lewat join seperti baris material lain. Baris "no need"
+  // memang tidak menunjuk material apa pun, jadi join-nya selalu kosong dan
+  // jenisnya hilang — keputusannya tersimpan tapi tidak bisa dibaca kembali,
+  // dan barisnya lalu dibuang di layar seolah tidak pernah disimpan.
+  //
+  // Idempoten. Baris LAMA yang `jenis`-nya masih NULL tetap terbaca lewat
+  // `COALESCE(pb.jenis, rm.jenis)` di API selama ia menunjuk material. Baris
+  // no-need lama TIDAK bisa dipulihkan: jenisnya memang tidak pernah
+  // tersimpan, dan menebaknya dari id atau urutan baris berarti mengarang
+  // data. Baris seperti itu cukup diputuskan ulang sekali di layar, lalu
+  // tersimpan lengkap.
+  await db.exec(`
+    ALTER TABLE ${t('product_bom')} ALTER COLUMN raw_material_id DROP NOT NULL;
+    ALTER TABLE ${t('product_bom')} ADD COLUMN IF NOT EXISTS no_need INTEGER DEFAULT NULL;
+    ALTER TABLE ${t('product_bom')} ADD COLUMN IF NOT EXISTS jenis TEXT;
+  `);
+
+  // ===== Register Produk (16 Oktober 2026) =====
+  // Kolom/tabel untuk koneksi database Register Produk → mengganti data contoh
+  // PRODUK_REGISTER dengan query API nyata.
+  //
+  // design_code + brand di products, tabel warna master + FK ke variants,
+  // tabel product_marketplaces untuk 3 platform per produk.
+  await db.exec(`
+    ALTER TABLE ${t('products')} ADD COLUMN IF NOT EXISTS design_code TEXT;
+    ALTER TABLE ${t('products')} ADD COLUMN IF NOT EXISTS brand TEXT DEFAULT '';
+
+    CREATE TABLE IF NOT EXISTS ${t('warna')} (
+      id SERIAL PRIMARY KEY,
+      kode TEXT NOT NULL UNIQUE,
+      nama TEXT NOT NULL,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_warna_kode ON ${t('warna')}(LOWER(kode));
+
+    ALTER TABLE ${t('product_variants')} ADD COLUMN IF NOT EXISTS warna_kode TEXT
+      REFERENCES ${t('warna')}(kode) ON DELETE SET NULL;
+
+    CREATE TABLE IF NOT EXISTS ${t('product_marketplaces')} (
+      id SERIAL PRIMARY KEY,
+      product_id INTEGER NOT NULL REFERENCES ${t('products')}(id) ON DELETE CASCADE,
+      platform TEXT NOT NULL CHECK (platform IN ('shopee','tiktok','shopify')),
+      terdaftar BOOLEAN NOT NULL DEFAULT FALSE,
+      foto_bukti TEXT DEFAULT NULL,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_pm_product_platform
+      ON ${t('product_marketplaces')}(product_id, platform);
+  `);
+
+  // Seed warna master (idempotent via manual check + upsert per kode)
+  const WARNA_SEED = [
+    ['BLK', 'Black'],
+    ['SEO', 'Smoked Espresso'],
+    ['BRN', 'Brown'],
+    ['CHC', 'Chocolate'],
+    ['OAT', 'Oat'],
+    ['GRY', 'Grey'],
+    ['IVY', 'Ivory'],
+  ];
+
+  for (const [kode, nama] of WARNA_SEED) {
+    const existing = await db.one(
+      `SELECT id FROM ${t('warna')} WHERE kode = $1`,
+      [kode]
+    );
+    if (existing) {
+      await db.query(
+        `UPDATE ${t('warna')} SET nama = $1 WHERE kode = $2`,
+        [nama, kode]
+      );
+    } else {
+      await db.query(
+        `INSERT INTO ${t('warna')} (kode, nama) VALUES ($1, $2)`,
+        [kode, nama]
+      );
+    }
+  }
+
+  // Backfill warna_kode di product_variants (idempotent: cuma WHERE NULL)
+  for (const [kode, nama] of WARNA_SEED) {
+    await db.query(
+      `UPDATE ${t('product_variants')} SET warna_kode = $1 WHERE warna = $2 AND warna_kode IS NULL`,
+      [kode, nama]
+    );
+  }
+
+  // Seed product_marketplaces untuk semua produk yang belum punya rows
+  const allProducts = (await db.query(
+    `SELECT id FROM ${t('products')}`
+  )).rows;
+
+  for (const p of allProducts) {
+    for (const plat of ['shopee', 'tiktok', 'shopify']) {
+      const existing = await db.one(
+        `SELECT id FROM ${t('product_marketplaces')} WHERE product_id = $1 AND platform = $2`,
+        [p.id, plat]
+      );
+      if (!existing) {
+        await db.query(
+          `INSERT INTO ${t('product_marketplaces')} (product_id, platform, terdaftar) VALUES ($1, $2, FALSE)`,
+          [p.id, plat]
+        );
+      }
+    }
+  }
 }
 
 const db = new Db();
