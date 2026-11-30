@@ -32,18 +32,26 @@ export const JENIS_MATERIAL: Record<string, { value: string; label: string }[]> 
   // Ejaan di sini MENGIKUTI DATABASE apa adanya (pakai spasi, bukan garis
   // bawah). Bukan pilihan gaya: `raw_materials` punya CHECK yang menolak
   // ejaan lain --
-  //   (tipe='aksesoris' AND jenis IN ('hak kait','kancing','resleting',
-  //                                   'karet','label','renda','kain pelapis'))
+  //   (tipe='aksesoris' AND jenis IN ('benang jahit','benang obras',
+  //     'hak kait','kancing','resleting','karet','label','renda','pita',
+  //     'kain keras','kain furing','kain pelapis'))
   // -- jadi menulis 'hak_kait' di sini membuat pilihan itu ditolak database,
   // dan `product_bom` menunjuk jenis yang tidak ada di master. Satu ejaan
   // untuk satu jenis, dan yang berkuasa adalah yang tersimpan.
   accessories: [
+    // Benang di paling atas, mengikuti urutan ketentuan; pita, kain keras,
+    // kain furing dari REGISTER BOM (keputusan 2026-10-30: 14 jenis total).
+    { value: 'benang jahit', label: 'Benang Jahit' },
+    { value: 'benang obras', label: 'Benang Obras' },
     { value: 'hak kait', label: 'Hak Kait' },
     { value: 'kancing', label: 'Kancing' },
     { value: 'resleting', label: 'Resleting' },
     { value: 'label', label: 'Label' },
     { value: 'karet', label: 'Karet' },
     { value: 'renda', label: 'Renda' },
+    { value: 'pita', label: 'Pita' },
+    { value: 'kain keras', label: 'Kain Keras' },
+    { value: 'kain furing', label: 'Kain Furing' },
     // "Kain Pelapis" sengaja di bawah Aksesoris meski namanya mengandung
     // "Kain": ia komponen yang dijahit ke dalam busana, disimpan seperti
     // aksesoris lain. Sama dengan keputusan yang sudah tertulis di
@@ -237,19 +245,24 @@ export const SOLUSI = [
  * dibuat, dan sengaja ditulis di sini (bukan di dalam komponen) supaya begitu
  * endpoint-nya ada, satu-satunya yang berubah adalah sumber daftar ini.
  */
+/**
+ * Satu-satunya gudang yang ada saat ini adalah Gudang (Livou HQ Office) —
+ * form Catat Barang Datang menampilkannya sebagai teks tetap, bukan pilihan
+ * (keputusan pemilik 2026-10-27). `konveksi` dipertahankan di daftar ini
+ * hanya sebagai label riwayat lama.
+ */
 export const LOKASI_TERIMA = [
   { value: 'gudang', label: 'Gudang (Livou HQ Office)' },
   { value: 'konveksi', label: 'Konveksi' },
 ] as const;
 
 /**
- * Ke mana barang masuk saat diterima — pilihan tingkat KEDATANGAN.
+ * Ke mana barang masuk saat diterima — tingkat KEDATANGAN.
  *
- * Berbeda dari `LOKASI_TERIMA` yang menyebut gedungnya, ini menyebut jenis
- * alurnya, dan itu yang menentukan apa yang terjadi setelah "Simpan
- * Penerimaan". Karena satu kiriman bisa datang sebagian ke stok dan sebagian
- * langsung dikirim ke pembeli, pilihannya ada di tiap kedatangan — bukan satu
- * nilai per kartu.
+ * Sejak 2026-10-27 pilihannya TIDAK lagi ditawarkan di form: barang yang
+ * datang tidak mungkin langsung ke pembeli, pasti masuk stok gudang —
+ * `kirim_langsung` dipertahankan di daftar ini hanya sebagai label riwayat
+ * lama. Nilai yang disimpan selalu 'stok'.
  */
 export const SUMBER_TERIMA = [
   { value: 'stok', label: 'Masuk Stok Gudang' },
