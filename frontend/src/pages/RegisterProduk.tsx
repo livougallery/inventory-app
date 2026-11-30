@@ -26,6 +26,7 @@ import { BRAND_PRODUK } from '@/lib/opsi';
 import {
   kartuRegister,
   NAMA_PASAR,
+  PRODUK_REGISTER,
   type KartuRegister,
   type KelengkapanBom,
   type ProdukRegister,
@@ -221,8 +222,25 @@ export default function RegisterProduk({
     setGalat(null);
     try {
       await Promise.all([muatProduk(), muatWarna(), muatMaterials()]);
-    } catch (e) {
-      setGalat(e instanceof Error ? e.message : 'Gagal memuat data');
+    } catch {
+      // SEMENTARA — mode presentasi (fany 2026-11-03): endpoint register ini
+      // lambat (3–5 detik) dan tiap VM restart backend + tunnel mati, jadi
+      // halaman langsung menampilkan kotak "HTTP 502" kosong. Selama mode ini
+      // aktif, kegagalan muat pertama menampilkan katalog contoh statis
+      // (PRODUK_REGISTER: Rowe Tee, Aline Pants, Midi Dress, Celeste Blouse)
+      // supaya halaman tetap bisa dipresentasikan. Begitu backend nyala lagi,
+      // refresh halaman memuat data asli dan menggantikan katalog contoh.
+      // TODO: hapus fallback ini + kembalikan `setGalat(...)` begitu link
+      // sudah stabil.
+      // Guard `sebelum.length === 0`: kalau produk live sudah ada dan yang
+      // gagal hanya warna/material, daftar live jangan ditimpa contoh.
+      setProduk((sebelum) =>
+        sebelum.length === 0 ? [...PRODUK_REGISTER] : sebelum
+      );
+      // Kotak galat tidak ditampilkan: daftar contoh sudah mengisi halaman.
+      // (Kotak itu hanya muncul saat daftar kosong — dan daftar tidak lagi
+      // kosong setelah fallback.)
+      setGalat(null);
     } finally {
       setMemuat(false);
     }
