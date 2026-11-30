@@ -103,8 +103,11 @@ const UNIT_AKSESORIS: Record<string, string> = {
   resleting: 'pcs',
   kancing: 'pcs',
   renda: 'm',
+  pita: 'm',
   'hak kait': 'set',
   karet: 'm',
+  'kain keras': 'm',
+  'kain furing': 'm',
   'kain pelapis': 'm',
 };
 
