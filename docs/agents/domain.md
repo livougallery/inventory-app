@@ -40,13 +40,14 @@ If your output contradicts an existing ADR, surface it explicitly rather than si
 Bagian "read these" di atas berlaku sejak sekarang: baca `CONTEXT.md` sebelum mengeksplorasi,
 dan pakai istilahnya saat menamai hal di tiket, test, atau kode.
 
-Cakupan glosariumnya masih terbatas pada **Production Fulfillment** (fulfillment, cutting,
-receive, kesesuaian) plus istilah produksi/biaya yang sudah lama dipakai. Istilah lama lain
-(material, varian, batch produksi, HPP, PO) belum dimasukkan — tambahkan saat ada yang benar
-benar perlu diputuskan, jangan borongan.
+Cakupan glosariumnya: **Production Fulfillment** (fulfillment, cutting, receive,
+kesesuaian), **Material Fulfillment**, istilah produksi/biaya, dan **Register Produk**
+(ditambahkan 2026-10-22 setelah audit glosarium lawan kode). Istilah lain tambahkan
+saat ada yang benar-benar perlu diputuskan, jangan borongan.
 
-`docs/adr/` masih kosong. Keputusan yang sulit dibalik dan butuh konteks untuk pembaca nanti
-dicatat di situ; sejauh ini belum ada yang memenuhi syarat itu.
+`docs/adr/` belum dibuat — dibuat saat ada keputusan pertama yang memenuhi syarat ADR
+(sulit dibalik, mengejutkan tanpa konteks, hasil trade-off nyata). Keputusan seperti
+itu dicatat di situ; sejauh ini belum ada yang memenuhi syarat.
 
 Konteks teknis yang sudah terdokumentasi ada di `CLAUDE.md` (database Supabase, cara menjalankan
 app, konvensi UI) dan skema database di `db.js` serta `features/`.
