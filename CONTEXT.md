@@ -4,6 +4,10 @@ Aplikasi gudang dan produksi untuk Livou Group: material masuk, produksi, HPP, s
 barang jadi siap dijual. Glosarium ini menetapkan istilah mana yang dipakai supaya
 percakapan, tiket, dan nama di kode tidak bercabang.
 
+Cakupan: Fulfillment (Production + Material), Cutting, Receive, produksi/biaya, dan
+Register Produk. Kalau satu istilah belum ada di sini, jangan anggap istilahnya tidak
+ada di app — bisa jadi baru belum masuk glosarium.
+
 ## Language
 
 ### Fulfillment
@@ -16,7 +20,8 @@ _Avoid_: alur produksi, workflow PDFF
 **Workcode PDFF**:
 Penanda unik satu pekerjaan fulfillment, gabungan SKU design, batch, dan kode sumber
 produksi. Satu workcode boleh punya banyak varian warna/ukuran. Bentuknya
-`PDFF_LVU-<desain>_B-<batch>_<sumber>`; suffix_sourcesnya yang terakhir.
+`PDFF_<brand>-<desain>_B-<batch>_<sumber>` (mis. `PDFF_LVU-…`, `PDFF_CSC-…`);
+suffix sumbernya yang terakhir.
 _Avoid_: kode produksi, no. batch
 
 **Sumber Produksi**:
@@ -32,8 +37,9 @@ _Avoid_: item, task, tiket
 
 **Stage**:
 Satu tahap dalam perjalanan fulfillment. Satu kartu berada di tepat satu stage pada satu
-waktu, dan hanya bisa pindah ke stage berikutnya di papan yang sama.
-_Avoid_: kolom, status, tahap
+waktu, dan hanya bisa pindah ke stage berikutnya di papan yang sama. Di papan, satu
+stage tampil sebagai kolom.
+_Avoid_: status
 
 **Stage Production**: Propose → Prepare → Cutting → Receive → Invoice Product → HPP & Price → Upload → Finance Validate.
 
@@ -41,8 +47,11 @@ _Avoid_: kolom, status, tahap
 
 **Terkunci**:
 Setelah kartu pindah ke stage berikutnya, isinya tidak bisa diubah lagi — termasuk
-bukti (PDF, foto), tanpa pengecualian. Kartu tidak pernah mundur ke stage sebelumnya;
-yang bisa dilakukan hanya menyelesaikantemuan sampai kartu boleh lanjut.
+bukti (PDF, foto). Kartu tidak pernah mundur ke stage sebelumnya, dengan tepat satu
+pengecualian: persetujuan Cutting bisa dibuka lagi lewat "Kembalikan ke Cutting" —
+kartu mundur ke stage Cutting, dan setiap pengembalian mencatat kapan, alasannya,
+dan total pcs saat itu. Di luar itu, yang bisa dilakukan hanya menyelesaikan temuan
+sampai kartu boleh lanjut.
 _Avoid_: editable, belum final
 
 **Finance Validate**:
@@ -52,10 +61,20 @@ supaya nyangkutnya kelihatan dan bukan diam saja. Kartu baru boleh lanjut setela
 temuannya ditutup.
 _Avoid_: approval finance, validasi final
 
+**Temuan**:
+Satu ketidaksesuaian yang ditemukan Finance Validate (angka, bukti, atau
+kelengkapan) yang menahan kartu lanjut. Temuan ditutup satu per satu; yang sudah
+tertutup tetap tampil dengan statusnya, tidak hilang.
+
 **White Label**:
 Produk yang dibeli utuh dari vendor luar negeri, bukan dipotong dan dijahit sendiri.
 Papan White Label tidak punya Cutting, karena tidak ada pemotongan di sini.
 _Avoid_: beli jadi, import
+
+**Material Fulfillment**:
+Perjalanan satu pengajuan pembelian material dari diusulkan sampai selesai, di papan
+PO: Proposed → Approved → Ordered → Received → Completed. Beda dari Production
+Fulfillment: yang bergerak di sini pesanan materialnya, bukan pekerjaan produksinya.
 
 ### Cutting
 
@@ -100,11 +119,21 @@ barang yang sampai selalu dihitung masuk.
 _Avoid_: qty datang, real terima
 
 **Masuk Stok**:
-Jumlah barang jadi yang dipakai sebagai pembagi HPP, dan penanda bahwa arrival
-sudah lengkap. Tidak ada pengurangan barang cacat di app ini: yang sampai dianggap
-masuk. Istilah "reject" sengaja tidak dipakai lagi supaya tidak terpakai untuk
-hal lain — kalau nanti dibutuhkan, catat per baris, bukan dikurangi diam-diam.
+Jumlah barang jadi dari satu kedatangan: sama dengan `Datang Sekarang` per
+varian, tidak pernah negatif. Sejak 2026-10-27 tidak ada lagi pengurangan
+reject — kolom Reject dihapus dari form Catat Barang Datang karena barang yang
+datang tetap diterima dan masuk stok. Juga penanda bahwa arrival sudah lengkap.
 _Avoid_: real terima, qty diterima
+
+**Reject** (dihapus 2026-10-27):
+Dulu: barang yang datang tapi ditolak (cacat atau salah) pada satu kedatangan,
+dicatat per varian dan mengurangi Masuk Stok. Kolom Reject dan Keterangan
+Reject dihapus dari form Catat Barang Datang — semua barang yang datang masuk
+stok. Jangan pakai istilah ini untuk barang yang datang.
+
+**Sudah Datang**:
+Total pcs dari kedatangan-kedatangan **sebelumnya** untuk satu varian — yang dipakai
+rumus Sisa di samping Masuk Stok dari kedatangan terakhir.
 
 **Sisa**:
 Kekurangan barang yang masih harus datang untuk satu varian.
@@ -155,7 +184,15 @@ bukan pengganti workcode PDFF.
 _Avoid_: gelombang, produksi
 
 **BOM**:
-Daftar bahan yang dibutuhkan untuk membuat satu produk, beserta jumlah per pcs.
+Daftar bahan yang dibutuhkan untuk membuat satu produk, beserta jumlah per pcs —
+di Register dicatat per warna. Jenisnya dikunci kode, empat belas (keputusan
+pemilik 2026-10-30, mengikuti REGISTER BOM): bahan `roll` dan `ecer`, plus
+aksesoris `benang jahit`, `benang obras`, `hak kait`, `kancing`, `resleting`,
+`label`, `karet`, `renda`, `pita`, `kain keras`, `kain furing`, `kain pelapis`.
+Jenis di luar daftar itu ditolak backend. `label` di web = satu jenis; di
+REGISTER BOM ia terpisah jadi LABEL BRAND dan LABEL SIZE. Kain keras, kain
+furing, dan kain pelapis disimpan sebagai aksesoris (komponen yang dijahit ke
+dalam busana), bukan sebagai kain.
 
 **HPP**:
 Harga pokok produksi per unit. **Selalu dihitung di dalam app** — tidak pernah diisi
@@ -164,7 +201,11 @@ bebas dari luar. Ada dua bentuk, karena dua supply chain berbeda:
 **HPP Produksi**:
 Untuk barang yang dibuat sendiri. Sumber biayanya baris bahan (yang sudah termasuk
 ongkos jahit sebagai kategori `cmt_cost`) dibagi barang jadi. Kalau ongkos jahit belum
-terisi, kartu **macet di HPP & Price** — bukan dihitung setengah jadi.
+terisi, kartu **macet di HPP & Price** — bukan dihitung setengah jadi. Harga bahan
+yang dipakai adalah harga FIFO dari pembelian material, bukan harga terakhir.
+Pembaginya total pcs kartu — semua barang yang datang dihitung masuk, tanpa
+pengurangan apa pun — keputusan pemilik, supaya HPP sama dengan hitungan di
+luar app.
 
 **HPP White Label**:
 Untuk barang yang dibeli utuh dari luar negeri. Sumber biainya
@@ -172,6 +213,10 @@ Untuk barang yang dibeli utuh dari luar negeri. Sumber biainya
 totalPcs`). `pricePerPcs` tidak dipakai — di satu titik ia tidak cocok dengan
 `totalPrice ÷ totalPcs`, jadi tidak bisa jadi sumber.
 _Avoid_: HPP Final/pcs, modal, HPP (tanpa keterangan)
+
+**Shipment**:
+Satu pengiriman barang White Label dari vendor luar negeri, berkode sendiri
+(mis. `SH-TH-…`). HPP White Label dihitung per shipment.
 
 **Tertutup**:
 Kartu yang sudah melewati Finance Validate. Isinya terkunci permanen.
@@ -188,15 +233,57 @@ Berbeda dari **Proof Upload Ecommerce** dan **Upload POS**, yang keduanya berupa
 bukti screenshot — jadi tiga field ini tidak boleh saling menggantikan.
 _Avoid_: jumlah e-commerce, jumlah produk terjual
 
+**Proof Upload Ecommerce** dan **Upload POS**:
+Bukti screenshot bahwa produk sudah diunggah — masing-masing ke kanal e-commerce
+dan ke POS. Keduanya bukti, bukan angka; jangan tertukar dengan Jumlah Upload POS.
+
 **Material**:
 Bahan mentah: kain, aksesori, label. Punya stok dan varian.
 _Avoid_: bahan baku, raw material
 
 **Vendor**:
 Pihak luar yang mengerjakan sesuatu untuk Livou. Satu tabel untuk semua tipe, dibedakan
-kolom tipe: produksi, bahan baku, atau import.
+kolom tipe: produksi, bahan baku, atau import. Kata "bahan baku" bertahan hanya
+sebagai nilai tipe ini di database; di teks lain, bahan disebut Material. Selain
+tipe, vendor juga berkategori mengikuti sumber produksi — Production:
+Inhouse/Konveksi/Garment; White Label: China/Thailand/Indonesia.
 _Avoid_: supplier, toko, pemasok
 
 **PO**:
 Pesanan pembelian material ke vendor.
 _Avoid_: purchase order
+
+### Register Produk
+
+**Warna**:
+Warna master sebuah produk — data tersendiri, dengan nama dan kode yang dua-duanya
+unik (mis. Hitam/HTP). Kode warna ikut membentuk kode varian.
+
+**Varian**:
+Satu kombinasi warna × ukuran dari satu produk, dengan kode varian seperti
+`LVU-TOP-11-HTP-M`. BOM dicatat per warna, jadi semua varian satu warna berbagi
+BOM yang sama.
+
+**Kelengkapan BOM**:
+Selesainya BOM satu produk. Produk berstatus **COMPLETED** hanya kalau setiap
+jenis BOM di semua warna sudah diputuskan: diisi materialnya, atau dinyatakan
+"no need". Satu jenis saja yang masih kosong ("—") membuat produk **DRAFT**.
+_Avoid_: selesai, final
+
+**No Need**:
+Keputusan eksplisit bahwa satu jenis bahan tidak dipakai untuk satu warna.
+Terhitung sudah diputuskan untuk Kelengkapan BOM. Beda dari kosong: kosong
+berarti belum diputuskan. No need tidak boleh sekaligus memilih material —
+backend menolaknya.
+
+**Status Pasar**:
+Keadaan satu produk di satu marketplace (Shopee, TikTok, Shopify): terdaftar
+atau belum. Terdaftar dibuktikan satu **Foto Bukti** per (produk, platform),
+tidak lebih.
+
+**Stok Register**:
+Angka stok per varian di Register: Stok Masuk (barang ada di gudang), bisa jual
+(yang bebas dijual), dan Stok Menunggu (belum lolos proses). Kartu produk
+menampilkan "N bisa jual" per baris warna dan "Total Stock" untuk totalnya —
+dua nama berbeda, disengaja. Bukan **Masuk Stok** versi Receive: itu hitungan
+kedatangan, ini stok gudang.
