@@ -128,3 +128,56 @@
     @apply font-sans;
     }
 }
+
+/*
+ * Morph "Tambah Produksi" → halaman kartu (varian Geser, pilihan pemilik
+ * 2026-10-26): geser kontinu tanpa fade. Dua dialog yang bergerak bersamaan
+ * — form keluar ke kiri, kartu masuk dari kanan — dalam 280ms yang sama.
+ * Keyframes ini dipakai lewat inline `animation` (bukan utility Tailwind),
+ * supaya menang deterministik atas animasi bawaan DialogContent
+ * (fade+zoom) tanpa menebak urutan stylesheet hasil merge.
+ */
+@keyframes geser-masuk {
+  from {
+    transform: translateX(100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
+@keyframes geser-keluar {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(-100%);
+  }
+}
+/*
+ * Scrollbar rapi di dalam panel dialog (permintaan fany 2026-10-30):
+ * scrollbar bawaan tebal berujung siku menabrak sudut panel yang membulat.
+ * Versi tipis + jempol membulat di atas track transparan tidak membentuk
+ * siku di ujung mana pun. Dipakai HANYA di panel dialog kartu
+ * (PopupKartu), bukan global — halaman lain tidak diubah.
+ */
+.scroll-rapi {
+  scrollbar-width: thin;
+  scrollbar-color: rgb(0 0 0 / 0.25) transparent;
+}
+.scroll-rapi::-webkit-scrollbar {
+  width: 6px;
+}
+.scroll-rapi::-webkit-scrollbar-track {
+  background: transparent;
+}
+.scroll-rapi::-webkit-scrollbar-thumb {
+  background: rgb(0 0 0 / 0.25);
+  border-radius: 9999px;
+}
+.dark .scroll-rapi {
+  scrollbar-color: rgb(255 255 255 / 0.25) transparent;
+}
+.dark .scroll-rapi::-webkit-scrollbar-thumb {
+  background: rgb(255 255 255 / 0.25);
+}
