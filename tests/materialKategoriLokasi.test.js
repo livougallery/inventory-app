@@ -17,10 +17,12 @@ const crypto = require('crypto');
 const sig = crypto.createHmac('sha256', SECRET).update(SID).digest('base64').replace(/=+$/, '');
 const AUTH_COOKIE = 'connect.sid=' + encodeURIComponent('s:' + SID + '.' + sig);
 
-// Peta nilai yang sudah disepakati owner, 4 September 2026.
-// Urutan Aksesoris persis seperti yang owner sebutkan.
+// Peta nilai yang sudah disepakati owner — diperbarui keputusan 2026-10-30
+// (BOM 14 jenis mengikuti REGISTER BOM). Urutan Aksesoris = urutan chip
+// di `opsi.ts`.
 const JENIS_AKSESORIS = [
-  'hak kait', 'kancing', 'resleting', 'karet', 'label', 'renda', 'kain pelapis',
+  'benang jahit', 'benang obras', 'hak kait', 'kancing', 'resleting',
+  'label', 'karet', 'renda', 'pita', 'kain keras', 'kain furing', 'kain pelapis',
 ];
 
 const DUA_LOKASI = ['Gudang (Livou HQ Office)', 'Konveksi'];
@@ -117,7 +119,7 @@ describe('Kategori + Jenis (11e) dan Lokasi (11f)', () => {
       expect(row.jenis).toBeNull();
     });
 
-    test('ketujuh jenis aksesoris owner diterima, persis dan berurutan', async () => {
+    test('kedua belas jenis aksesoris owner diterima, persis dan berurutan', async () => {
       for (let i = 0; i < JENIS_AKSESORIS.length; i++) {
         await seed(`Aks ${i}`, 'aksesoris', JENIS_AKSESORIS[i]);
       }
