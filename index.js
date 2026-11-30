@@ -1,10 +1,4 @@
 console.log('=== INDEX.JS START ===');
-// Clear module cache to force reload after code changes
-console.log('[INIT] Clearing require cache...');
-for (const key in require.cache) {
-  delete require.cache[key];
-}
-console.log('[INIT] Cache cleared, reloading modules...');
 
 const express = require('express');
 const session = require('express-session');
@@ -14,7 +8,7 @@ const path = require('path');
 const bcrypt = require('bcryptjs');
 const expressLayouts = require('express-ejs-layouts');
 
-const PORT = process.env.PORT || 3000;
+const PORT = 3000;
 
 const db = require('./db');
 
@@ -34,16 +28,31 @@ function createApp(options = {}) {
   console.log('[createApp] Body parsing middleware added');
 
   // Session middleware - MUST come BEFORE everything
-  app.use(session({
-    store: options.store || new PgSession({
-      conString: process.env.DATABASE_URL,
-      tableName: 'session'
-    }),
+  // Start with in-memory store (or injected test store); switch to PgSession
+  // after boot confirms PostgreSQL is reachable.
+  const baseSessionConfig = {
     secret: process.env.SESSION_SECRET || 'inventory-secret-key-change-me',
     resave: false,
     saveUninitialized: false,
     cookie: { secure: false } // set true in production with HTTPS
-  }));
+  };
+  let activeSessionMiddleware = session({
+    ...baseSessionConfig,
+    ...(options.store ? { store: options.store } : {}),
+  });
+  app.use((req, res, next) => activeSessionMiddleware(req, res, next));
+  app.usePgSession = () => {
+    if (!options.store && !db.isMock && db.pool) {
+      activeSessionMiddleware = session({
+        ...baseSessionConfig,
+        store: new PgSession({
+          pool: db.pool,
+          tableName: 'session'
+        }),
+      });
+      console.log('[createApp] Switched to PostgreSQL session store');
+    }
+  };
   console.log('[createApp] Session middleware added');
 
   // SPA routes only - exclude login (handled by EJS forms + auth routes)
@@ -180,6 +189,8 @@ function createApp(options = {}) {
 
   // Serve Vite static assets BEFORE catch-all (MUST have correct MIME types)
   app.use('/assets', express.static(path.join(__dirname, 'frontend/dist/assets')));
+  app.use(express.static(path.join(__dirname, 'frontend/dist')));
+  app.use(express.static(path.join(__dirname, 'public')));
 
   // CATCH-ALL: Serve SPA for any unmatched route that's in SPA_ROUTES
   // This MUST come AFTER all explicit routes including static assets
@@ -288,20 +299,28 @@ async function seedDefaults() {
 if (require.main === module) {
   console.log('[BOOT] require.main === module is TRUE');
   (async () => {
-    try {
-      console.log('[BOOT] Starting bootstrap...');
-      await db.bootstrapSchema();
-      console.log('[BOOT] Schema ready, about to call seedDefaults');
-      await seedDefaults();
-      console.log('[BOOT] Seeding done, about to listen on PORT', PORT);
-      app.listen(PORT, () => {
-        console.log(`[SERVER LISTEN] Listening on http://localhost:${PORT}`);
-      });
-    } catch (err) {
-      console.error('[FATAL] Boot failed:', err.message);
-      process.exit(1);
+    const dbReady = await db.verifyConnection();
+    if (dbReady) {
+      try {
+        console.log('[BOOT] Starting bootstrap...');
+        await db.bootstrapSchema();
+        console.log('[BOOT] Schema ready, about to call seedDefaults');
+        await seedDefaults();
+        app.usePgSession();
+        console.log('[BOOT] Seeding done, about to listen on PORT', PORT);
+      } catch (err) {
+        console.warn('[BOOT] DB bootstrap/seeding failed — switching to in-memory mock:', err.message);
+        db.isMock = true;
+      }
+    } else {
+      console.warn('[BOOT] Running with in-memory mock database & session store');
     }
+    app.listen(PORT, '0.0.0.0', () => {
+      console.log(`[SERVER LISTEN] Listening on http://0.0.0.0:${PORT}`);
+    });
   })();
 }
 
-module.exports = { createApp, app };
+if (require.main !== module) {
+  module.exports = { createApp, app };
+}

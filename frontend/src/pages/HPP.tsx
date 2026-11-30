@@ -4,7 +4,7 @@ import { Input } from '@/components/ui/input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Badge } from '@/components/ui/badge';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
-import { Download, Upload, Search, Calculator, Hammer } from 'lucide-react';
+import { Download, Upload, Search } from 'lucide-react';
 import { useState } from 'react';
 
 interface HPPRecord {
@@ -75,7 +75,6 @@ export default function HPP() {
           <Dialog>
             <DialogTrigger>
               <Button>
-                <Calculator className="h-4 w-4 mr-2" />
                 Calculate HPP
               </Button>
             </DialogTrigger>
@@ -126,7 +125,6 @@ export default function HPP() {
         <Card>
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
             <CardTitle className="text-sm font-medium">Total Batches</CardTitle>
-            <Hammer className="h-4 w-4 text-muted-foreground" />
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold">{sampleHPP.length}</div>
@@ -137,7 +135,6 @@ export default function HPP() {
         <Card>
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
             <CardTitle className="text-sm font-medium">Avg HPP</CardTitle>
-            <Calculator className="h-4 w-4 text-blue-600" />
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold">Rp 163k</div>
