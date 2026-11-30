@@ -255,10 +255,10 @@ export function barisBiayaKartu(
  * HPP Produksi.
  *
  * `jumlahPcsJadi` = `totalPcs(kartu)`, yaitu barang jadi yang masuk stok.
- * Keputusan pemilik: app ini TIDAK mengurangi reject, karena kalau dikurangi
- * HPP akan selalu berbeda dari perhitungan di luar app. Yang sampai dianggap
- * masuk — dan pembaginya adalah jumlah yang sama dengan kebutuhan bahannya, jadi
- * tidak ada bahan yang ditanggung separuh.
+ * Keputusan pemilik: semua barang yang datang dianggap masuk — tidak ada
+ * pengurangan apa pun — supaya HPP sama dengan perhitungan di luar app.
+ * Pembaginya adalah jumlah yang sama dengan kebutuhan bahannya, jadi tidak
+ * ada bahan yang ditanggung separuh.
  */
 export function hppProduksi(
   kartu: KartuPdff,
