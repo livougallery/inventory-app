@@ -1,5 +1,6 @@
-import { AlertTriangle } from 'lucide-react';
-import { Button } from '@/components/ui/button';
+import { useState, type KeyboardEvent } from 'react';
+import { AlertTriangle, ChevronRight } from 'lucide-react';
+import { Input } from '@/components/ui/input';
 import {
   Table,
   TableBody,
@@ -12,6 +13,7 @@ import { rupiah } from '@/lib/format';
 import type { BarisHpp } from '@/pages/HppPratinjau';
 import type { BerkasBukti, KartuPdff, StagePapan } from './data-kanban';
 import { JENIS_BUKTI_HPP } from './data-kanban';
+import { DetailPayment } from './DetailPayment';
 import {
   KATEGORI_CMT,
   MARGIN_HARGA_JUAL,
@@ -87,10 +89,15 @@ export interface SeksiHppPriceProps {
    * dengan `bukti[kartu.id]`.
    *
    * Kalau yang dioper di sini peta seluruh kartu, setiap kartu akan menampilkan
-   * bukti milik kartu lain — dan `jenisKosong` di bawah ikut membaca peta itu,
-   * sehingga kartu tanpa bukti apa pun akan dilaporkan "bukti sudah lengkap".
+   * bukti milik kartu lain.
    */
   bukti: BuktiSatuKartu;
+  /**
+   * Bukti tahap akhir KARTU INI saja — untuk kotak bukti di tampilan detail
+   * payment (`DetailPayment`). Store-nya beda dari `bukti` di atas: detail
+   * menampilkan bukti invoice, bukan bukti kalkulasi HPP.
+   */
+  buktiTahap?: BuktiSatuKartu;
   /** Data stage ini sudah terkunci: bukti tidak bisa ditambah/dihapus. */
   terkunci?: boolean;
   /** Stage berikutnya di papan ini — menentukan label tombol lanjut. */
@@ -113,7 +120,7 @@ export interface SeksiHppPriceProps {
  * karena ada bukti HPP. Object itu sengaja dibuat di sini, per pemanggilan,
  * bukan di `AksiStage`: `AksiStage` lalu tetap punya satu jalur untuk Cutting.
  */
-type AksiBuktiHpp = Pick<AksiStage, 'lanjutStage'> & {
+type AksiBuktiHpp = Pick<AksiStage, 'ubahOngkosJahit'> & {
   tambahBukti: (kartu: KartuPdff, jenis: string, berkas: File) => void;
   hapusBukti: (kartu: KartuPdff, jenis: string, nama: string) => void;
 };
@@ -123,8 +130,8 @@ export default function SeksiHppPrice({
   sumber,
   barisHpp,
   bukti,
+  buktiTahap,
   terkunci = false,
-  tujuan,
   aksi,
 }: SeksiHppPriceProps) {
   const ongkosJahit = kartu.detail.ongkosJahit;
@@ -139,53 +146,26 @@ export default function SeksiHppPrice({
 
   const gerbang = gerbangHpp(kartu, sumber, ongkosJahit, shipment ?? undefined);
 
-  // Dua sebab kenapa kartu tertahan, ditampilkan terpisah karena perbaikannya
-  // berbeda: satu "datanya belum ada", satu lagi "datanya ambigu dan orang
-  // harus memutuskan". Digabung jadi satu kalimat, pembacanya dikirim ke tempat
-  // yang salah.
-  const alasan = produkAmbigu
-    ? `Ada lebih dari satu baris shipment untuk "${produkAmbigu}". HPP sengaja dikosongkan — angka kartu yang lain lebih berbahaya daripada tidak ada angka.`
-    : gerbang.alasan;
-
-  // Gate HANYA pada HPP yang sudah bisa dihitung — sama seperti `gerbangHpp()`
-  // yang dipakai di dua mode. Bukti di stage ini ditampilkan dan dilaporkan
-  // statusnya, tapi tidak menahan kartu: kontrak tiket 4 tidak meminta dua
-  // bukti itu sebagai syarat, dan menjadikannya syarat tanpa diminta akan
-  // menahan kartu yang HPP-nya sudah benar tanpa penjelasan apa pun. Kalau
-  // nanti pemilik mau membuktinya jadi syarat, itu satu kondisi di bawah ini.
-  const bolehLanjut = gerbang.bolehLanjut && produkAmbigu === null;
-
-  // Status bukti dibaca dari kotak yang sama dengan yang dirender di bawah, jadi
-  // tidak mungkin berbeda: kalau salah satu jenis kosong, kartu itu belum punya
-  // dua bukti walaupun tombol tetap aktif.
-  const jenisKosong = JENIS_BUKTI_HPP.filter((j) => (bukti[j.id]?.length ?? 0) === 0);
-
-  let status: string;
-  if (alasan) {
-    status = alasan;
-  } else if (jenisKosong.length > 0) {
-    status = `HPP sudah dihitung. Bukti belum lengkap: ${jenisKosong.map((j) => j.judul).join(' dan ')}.`;
-  } else {
-    status = 'HPP dan harga jual sudah dihitung, bukti kalkulasi sudah lengkap.';
-  }
-
   return (
     <section className="space-y-3">
-      <JudulSeksi
-        judul="HPP & Price"
-        keterangan={
-          sumber === 'production'
-            ? 'Bahan dari BOM kartu ini + ongkos jahit, dibagi barang jadi yang masuk stok.'
-            : 'Beli + kirim dari satu shipment, dibagi pcs shipment. Kurs ikut menentukan.'
-        }
-      />
+      <JudulSeksi judul="HPP & Price" />
 
       {gerbang.peringatan && <Peringatan>{gerbang.peringatan}</Peringatan>}
 
       {sumber === 'production' ? (
-        <ModeProduction kartu={kartu} ongkosJahit={ongkosJahit} />
+        <ModeProduction
+          kartu={kartu}
+          ongkosJahit={ongkosJahit}
+          ubahOngkosJahit={aksi?.ubahOngkosJahit}
+          terkunci={terkunci}
+        />
       ) : (
-        <ModeWhiteLabel kartu={kartu} shipment={shipment} produkAmbigu={produkAmbigu} />
+        <ModeWhiteLabel
+          kartu={kartu}
+          shipment={shipment}
+          produkAmbigu={produkAmbigu}
+          buktiTahap={buktiTahap ?? {}}
+        />
       )}
 
       <div className="grid gap-3 sm:grid-cols-2">
@@ -194,7 +174,6 @@ export default function SeksiHppPrice({
             key={j.id}
             jenis={j.id}
             judul={j.judul}
-            keterangan={j.keterangan}
             terima={j.terima}
             sudahAda={(bukti[j.id]?.length ?? 0) > 0}
             berkas={bukti[j.id] ?? []}
@@ -206,16 +185,6 @@ export default function SeksiHppPrice({
       </div>
 
       <RingkasanHarga hpp={gerbang.hpp} sellingPrice={gerbang.sellingPrice} />
-
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3">
-        <div className="min-w-[240px] flex-1 space-y-1">
-          <div className="text-xs font-medium">Kelengkapan stage ini</div>
-          <p className="text-xs text-muted-foreground">{status}</p>
-        </div>
-        <Button disabled={!bolehLanjut} onClick={() => aksi?.lanjutStage(kartu)}>
-          Lanjut ke {tujuan?.label ?? 'stage berikutnya'}
-        </Button>
-      </div>
     </section>
   );
 }
@@ -225,9 +194,14 @@ export default function SeksiHppPrice({
 function ModeProduction({
   kartu,
   ongkosJahit,
+  ubahOngkosJahit,
+  terkunci = false,
 }: {
   kartu: KartuPdff;
   ongkosJahit: { perPcs: number } | undefined;
+  /** Ubah ongkos jahit kartu ini — tidak ada = tampilan riwayat, baca saja. */
+  ubahOngkosJahit?: AksiStage['ubahOngkosJahit'];
+  terkunci?: boolean;
 }) {
   const hasil = hppProduksi(kartu, ongkosJahit);
 
@@ -283,6 +257,50 @@ function ModeProduction({
         <div className="text-xs font-medium uppercase tracking-wide text-amber-800 dark:text-amber-300">
           Ongkos jahit ({KATEGORI_CMT})
         </div>
+        {/*
+          Ongkos jahit BISA DIEDIT di sini (fany 2026-11-10): biayanya beda
+          per model, jadi angkanya milik kartu, bukan satu angka global.
+          Inputnya cuma tampil saat handlernya ada — di tampilan riwayat
+          (`aksi` undefined) yang tampil hanya angka yang tersimpan. Angka
+          yang diketik langsung mengubah HPP, total biaya, dan gerbang
+          Lanjut di bawah, karena semuanya dihitung dari `ongkosJahit` yang
+          sama.
+        */}
+        {ubahOngkosJahit && (
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <label
+              htmlFor="ongkos-jahit-per-pcs"
+              className="shrink-0 text-xs text-muted-foreground"
+            >
+              Ongkos per pcs (Rp)
+            </label>
+            <Input
+              id="ongkos-jahit-per-pcs"
+              type="number"
+              min={0}
+              step={1}
+              inputMode="numeric"
+              aria-label="Ongkos jahit per pcs"
+              placeholder="—"
+              disabled={terkunci}
+              value={ongkosJahit ? String(ongkosJahit.perPcs) : ''}
+              onChange={(e) => {
+                const mentah = e.target.value.trim();
+                // Kosong ATAU 0 berarti "belum diisi", bukan "gratis" — lihat
+                // `AksiStage.ubahOngkosJahit`: CMT Rp0 membuat kartu macet
+                // di HPP, jadi angka 0 tidak pernah disimpan.
+                if (mentah === '') {
+                  ubahOngkosJahit(kartu, undefined);
+                  return;
+                }
+                const n = Number(mentah);
+                if (Number.isFinite(n) && n >= 0)
+                  ubahOngkosJahit(kartu, n === 0 ? undefined : n);
+              }}
+              className="w-40"
+            />
+          </div>
+        )}
         {jahit.length > 0 ? (
           <>
             <div className="mt-1 text-xs text-muted-foreground">
@@ -319,17 +337,30 @@ function ModeProduction({
 }
 
 // ===== White Label: beli + kirim + kurs =====
-
+//
+// Baris "Payment Product" dan "Payment Logistic" BISA DIKLIK (fany
+// 2026-11-10): keduanya adalah pembayaran yang dicatat di stage invoice,
+// jadi mengkliknya membuka tampilan stage itu — baca saja — dengan pola
+// Ganti Layar yang sama seperti detail receipt di Receive (geser 280ms,
+// transform saja). Ngeditnya tetap di stage-nya sendiri: detail ini tidak
+// punya input, supaya data pembayaran tidak punya dua tempat edit.
 function ModeWhiteLabel({
   kartu,
   shipment,
   produkAmbigu,
+  buktiTahap,
 }: {
   kartu: KartuPdff;
   /** Bentuk sempit dari `BarisHpp` — yang dikembalikan `barisShipmentUntuk()`. */
   shipment: BarisShipmentRingkas | null;
   produkAmbigu: string | null;
+  /** Bukti tahap akhir kartu ini — untuk kotak bukti di tampilan detail. Store `buktiTahap`, bukan `bukti` (HPP) di atas. */
+  buktiTahap: Record<string, BerkasBukti[]>;
 }) {
+  // Detail payment yang sedang dibuka: 'product' = Invoice Product,
+  // 'logistic' = Invoice Logistic, `null` = tabel komponen.
+  const [detail, setDetail] = useState<'product' | 'logistic' | null>(null);
+
   if (produkAmbigu) {
     return (
       <Peringatan>
@@ -348,6 +379,17 @@ function ModeWhiteLabel({
   }
 
   const { biayaBeli, biayaKirim, hpp } = hppWhiteLabel(shipment);
+
+  // Satu handler untuk kedua baris, supaya perilaku keyboardnya tidak bisa
+  // berbeda diam-diam: Enter / Spasi membuka detail yang sama dengan klik.
+  const bukaDetail = (jenis: 'product' | 'logistic') => () => setDetail(jenis);
+  const bukaDenganKeyboard =
+    (jenis: 'product' | 'logistic') => (e: KeyboardEvent) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        setDetail(jenis);
+      }
+    };
 
   return (
     <div className="space-y-3">
@@ -375,38 +417,84 @@ function ModeWhiteLabel({
         </div>
       </div>
 
-      <Table>
-        <TableHeader>
-          <TableRow>
-            <TableHead>Komponen</TableHead>
-            <TableHead className="text-right">Perhitungan</TableHead>
-            <TableHead className="text-right">Per pcs</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          <TableRow>
-            <TableCell>Biaya beli</TableCell>
-            <TableCell className="text-right tabular-nums text-muted-foreground">
-              {rupiah(shipment.actualIdrPaidProduct)} ÷ {shipment.totalPcs}
-            </TableCell>
-            <TableCell className="text-right tabular-nums">{rupiah(biayaBeli)}</TableCell>
-          </TableRow>
-          <TableRow>
-            <TableCell>Biaya kirim</TableCell>
-            <TableCell className="text-right tabular-nums text-muted-foreground">
-              {rupiah(shipment.actualIdrPaidLogistic)} ÷ {shipment.totalPcs}
-            </TableCell>
-            <TableCell className="text-right tabular-nums">{rupiah(biayaKirim)}</TableCell>
-          </TableRow>
-          <TableRow className="font-medium">
-            <TableCell>HPP</TableCell>
-            <TableCell className="text-right tabular-nums text-muted-foreground">
-              {rupiah(biayaBeli)} + {rupiah(biayaKirim)}
-            </TableCell>
-            <TableCell className="text-right tabular-nums">{rupiah(hpp)}</TableCell>
-          </TableRow>
-        </TableBody>
-      </Table>
+      {/* Tabel komponen ⇄ detail payment: Ganti Layar, sama seperti detail
+          receipt di Receive — geser 280ms, transform saja, tanpa perubahan
+          opacity. Kotak ringkasan di atas tetap terlihat; yang diganti hanya
+          tabelnya. */}
+      <div className="overflow-hidden">
+        <div
+          className="flex w-[200%] transition-transform duration-280 ease-[cubic-bezier(0.22,1,0.36,1)]"
+          style={{ transform: detail ? 'translateX(-50%)' : 'translateX(0)' }}
+        >
+          {/* Layar 1: tabel komponen. */}
+          <div className="w-1/2 shrink-0 pr-px">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Komponen</TableHead>
+                  <TableHead className="text-right">Perhitungan</TableHead>
+                  <TableHead className="text-right">Per pcs</TableHead>
+                  <TableHead className="w-8" aria-label="Buka detail" />
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                <TableRow
+                  tabIndex={0}
+                  onClick={bukaDetail('product')}
+                  onKeyDown={bukaDenganKeyboard('product')}
+                  className="cursor-pointer hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                >
+                  <TableCell>Payment Product</TableCell>
+                  <TableCell className="text-right tabular-nums text-muted-foreground">
+                    {rupiah(shipment.actualIdrPaidProduct)} ÷ {shipment.totalPcs}
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums">{rupiah(biayaBeli)}</TableCell>
+                  <TableCell className="text-muted-foreground">
+                    <ChevronRight className="size-4" />
+                  </TableCell>
+                </TableRow>
+                <TableRow
+                  tabIndex={0}
+                  onClick={bukaDetail('logistic')}
+                  onKeyDown={bukaDenganKeyboard('logistic')}
+                  className="cursor-pointer hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                >
+                  <TableCell>Payment Logistic</TableCell>
+                  <TableCell className="text-right tabular-nums text-muted-foreground">
+                    {rupiah(shipment.actualIdrPaidLogistic)} ÷ {shipment.totalPcs}
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums">{rupiah(biayaKirim)}</TableCell>
+                  <TableCell className="text-muted-foreground">
+                    <ChevronRight className="size-4" />
+                  </TableCell>
+                </TableRow>
+                <TableRow className="font-medium">
+                  <TableCell>HPP</TableCell>
+                  <TableCell className="text-right tabular-nums text-muted-foreground">
+                    {rupiah(biayaBeli)} + {rupiah(biayaKirim)}
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums">{rupiah(hpp)}</TableCell>
+                  <TableCell />
+                </TableRow>
+              </TableBody>
+            </Table>
+          </div>
+
+          {/* Layar 2: detail payment yang dipilih. */}
+          <div className="w-1/2 shrink-0 pl-px">
+            {detail && (
+              <DetailPayment
+                kartu={kartu}
+                bukti={buktiTahap}
+                jenis={detail}
+                judul={detail === 'product' ? 'Payment Product' : 'Payment Logistic'}
+                kembaliLabel="Kembali ke HPP & Price"
+                kembali={() => setDetail(null)}
+              />
+            )}
+          </div>
+        </div>
+      </div>
     </div>
   );
 }
@@ -459,11 +547,10 @@ function Peringatan({ children }: { children: React.ReactNode }) {
   );
 }
 
-function JudulSeksi({ judul, keterangan }: { judul: string; keterangan: string }) {
+function JudulSeksi({ judul }: { judul: string }) {
   return (
     <div>
       <h3 className="text-sm font-semibold">{judul}</h3>
-      <p className="text-xs text-muted-foreground">{keterangan}</p>
     </div>
   );
 }
