@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { Link } from 'react-router-dom';
 import {
   inisialNama,
   sorotTeks,
@@ -7,7 +8,15 @@ import {
   warnaBreaker,
   warnaPengirim,
 } from '@/lib/diskusi';
-import { ArrowLeft, ArrowUp, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, ExternalLink, FileText, Image as IkonGambar, MessageSquare, Paperclip, Plus, Search, X } from 'lucide-react';
+import { ArrowLeft, ArrowUp, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, ClipboardCheck, ExternalLink, FileText, Image as IkonGambar, MessageSquare, Paperclip, Plus, Search, X } from 'lucide-react';
+import {
+  cariApprovalUntukKartu,
+  prefillApprovalDariKartu,
+  progressStageApproval,
+  stageMetaApproval,
+  useApprovalStore,
+} from '@/lib/approvalStore';
+import FormApprovalBaru from '@/pages/approval-transactions/FormApprovalBaru';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
@@ -995,6 +1004,8 @@ export function IsiPopup({
   const bisaInvoiceProduct = stageId === 'invoice-product';
   const bisaUpload = stageId === 'upload';
   const bisaFinanceValidate = stageId === 'finance-validate';
+  const { approvals } = useApprovalStore();
+  const approvalKartu = cariApprovalUntukKartu(approvals, kartu.id, kartu.workcode);
 
   // Stage yang sedang DILIHAT di panel tengah (fany 2026-10-30: stepper masuk
   // ke panel tengah dan bisa diklik — panel tengah menampilkan tampilan stage
@@ -1154,11 +1165,11 @@ export function IsiPopup({
     bolehLanjutChat = gerbangChat.bolehLanjut;
     alasanLanjutChat = gerbangChat.alasan;
   } else if (bisaFinanceValidate) {
-    // (fany 2026-11-10): tidak ada lagi cek temuan — kartu tidak bisa sampai
-    // ke sini tanpa menyelesaikan stage sebelumnya. Yang menahan kartu hanya
-    // SS mutasi rekening yang belum diunggah.
-    bolehLanjutChat =
+    // Finance Validate otomatis terisi & terpenuhi saat Approval Pembayaran
+    // sudah divalidasi di Approval Transactions Kanban (atau bila mutasi manual diunggah).
+    const adaMutasiManual =
       (buktiTahapKartu[JENIS_BUKTI_FINANCE_VALIDATE[0].id]?.length ?? 0) > 0;
+    bolehLanjutChat = Boolean(approvalKartu?.tervalidasi) || adaMutasiManual;
   }
   const labelLanjutChat =
     stageBerikutnya != null
@@ -1381,10 +1392,12 @@ export function IsiPopup({
       {lihatInvoiceProduct && (
         <SeksiInvoiceProduct
           kartu={kartu}
+          sumber={sumber}
           bukti={buktiTahap[kartu.id] ?? {}}
           terkunci={tahapLewat('invoice-product') || persistNonaktif !== null}
           tujuan={stageBerikutnya}
           aksi={aksiTahap}
+          onTutup={onTutup}
         />
       )}
       {lihatUpload && (
@@ -1407,6 +1420,7 @@ export function IsiPopup({
           bukti={buktiTahap[kartu.id] ?? {}}
           terkunci={tahapLewat('finance-validate') || persistNonaktif !== null}
           aksi={aksiTahap}
+          onTutup={onTutup}
         />
       )}
 
@@ -2782,22 +2796,31 @@ function SeksiInvoiceLogistic({
 
 function SeksiInvoiceProduct({
   kartu,
+  sumber,
   bukti,
   terkunci,
   aksi,
+  onTutup,
 }: {
   kartu: KartuPdff;
+  sumber: SumberPapan;
   bukti: Record<string, BerkasBukti[]>;
   terkunci: boolean;
   tujuan?: StagePapan;
   aksi?: AksiStage;
+  onTutup?: () => void;
 }) {
+  const { approvals, tambahApproval } = useApprovalStore();
+  const [modalApprovalBuka, setModalApprovalBuka] = useState(false);
+
   const tahap = kartu.tahapAkhir ?? {};
   const tanggal = tahap.dateInvoiceProduct ?? '';
   const flow = tahap.flowTransaction ?? '';
   const solusi = tahap.solution ?? '';
   const total = tahap.totalPaymentProduct;
   const tanggalPayment = tahap.datePaymentProduct ?? '';
+  const approvalTerkait = cariApprovalUntukKartu(approvals, kartu.id, kartu.workcode);
+  const berkasInvoice = bukti['invoice_product']?.[0];
   // Solution + Log Solution cuma muncul kalau ada masalah (fany 2026-11-10):
   // toggle dicentang, atau sudah pernah diisi. Kalau tidak ada masalah,
   // dropdown "Belum dipilih" yang selalu tampil cuma jadi noise di layar.
@@ -2811,9 +2834,101 @@ function SeksiInvoiceProduct({
   // yang mungkin bukan milik kartu ini.
   const jenis = jenisBuktiTahap('invoice-product', flow);
 
+  const metaApproval = approvalTerkait ? stageMetaApproval(approvalTerkait.stage) : null;
+  const progressApproval = approvalTerkait ? progressStageApproval(approvalTerkait.stage) : 0;
+
   return (
     <section className="space-y-3">
-      <JudulSeksi judul="Invoice Product" />
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <JudulSeksi judul="Invoice Product" />
+        <div className="pointer-events-auto flex items-center gap-2">
+          {approvalTerkait ? (
+            <Link
+              to="/modul/approval-transactions"
+              onClick={onTutup}
+              className="inline-flex h-8 items-center gap-1.5 rounded-full border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+            >
+              <ExternalLink className="size-3.5" />
+              Lihat di Approval Kanban
+            </Link>
+          ) : null}
+          {!terkunci && (
+            <Button
+              type="button"
+              size="sm"
+              className="rounded-full px-3.5"
+              onClick={() => setModalApprovalBuka(true)}
+            >
+              <ClipboardCheck className="mr-1.5 size-3.5" />
+              Create Approval
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {/* Ringkasan status Approval Pembayaran (tersinkron ke Approval Transactions Kanban) */}
+      {approvalTerkait && metaApproval ? (
+        <div className="pointer-events-auto space-y-2 rounded-xl border bg-muted/20 p-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className={cn('size-2 rounded-full', metaApproval.warna)} />
+              <span className="text-xs font-semibold text-foreground">
+                Approval Pembayaran · {approvalTerkait.tervalidasi ? 'Tervalidasi Finance' : metaApproval.label}
+              </span>
+            </div>
+            <span className="text-xs font-semibold tabular-nums text-muted-foreground">
+              {progressApproval}%
+            </span>
+          </div>
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+            <div
+              className="h-full rounded-full bg-foreground transition-all"
+              style={{ width: `${progressApproval}%` }}
+            />
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+            <span className="tabular-nums">
+              {approvalTerkait.vendor} · {rupiah(approvalTerkait.amount)} · {approvalTerkait.paymentType}
+            </span>
+            <Link
+              to="/modul/approval-transactions"
+              onClick={onTutup}
+              className="font-medium text-primary hover:underline"
+            >
+              Lacak di Approval Transactions →
+            </Link>
+          </div>
+        </div>
+      ) : (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed bg-muted/15 px-3.5 py-2.5 text-xs text-muted-foreground">
+          <span>
+            Buat request approval pembayaran agar progres validasi Finance dapat dipantau di Approval Transactions Kanban.
+          </span>
+        </div>
+      )}
+
+      {/* Dialog Create Approval (template Finance: New transaction request) */}
+      <Dialog open={modalApprovalBuka} onOpenChange={setModalApprovalBuka}>
+        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-4xl">
+          <DialogTitle className="sr-only">New transaction request</DialogTitle>
+          <DialogDescription className="sr-only">
+            Form pengajuan approval transaksi pembayaran untuk {kartu.productName}
+          </DialogDescription>
+          <FormApprovalBaru
+            nilaiAwal={prefillApprovalDariKartu(
+              kartu,
+              sumber,
+              berkasInvoice?.nama ?? null,
+              berkasInvoice?.url ?? null
+            )}
+            onBatal={() => setModalApprovalBuka(false)}
+            onSimpan={(data) => {
+              tambahApproval(data);
+              setModalApprovalBuka(false);
+            }}
+          />
+        </DialogContent>
+      </Dialog>
 
       <div className="grid gap-3 sm:grid-cols-2">
         <KolomTahap label="Tanggal Invoice Product" terkunci={terkunci} teks={tanggal}>
@@ -3090,6 +3205,7 @@ function SeksiFinanceValidate({
   bukti,
   terkunci,
   aksi,
+  onTutup,
 }: {
   kartu: KartuPdff;
   /** Papan tempat kartu ini dibuka — penentu baris invoice yang tampil. */
@@ -3099,7 +3215,13 @@ function SeksiFinanceValidate({
   /** Data stage ini sudah terkunci: bukti tidak bisa ditambah/dihapus. */
   terkunci?: boolean;
   aksi?: AksiStage;
+  onTutup?: () => void;
 }) {
+  const { approvals } = useApprovalStore();
+  const approvalTerkait = cariApprovalUntukKartu(approvals, kartu.id, kartu.workcode);
+  const metaApproval = approvalTerkait ? stageMetaApproval(approvalTerkait.stage) : null;
+  const progressApproval = approvalTerkait ? progressStageApproval(approvalTerkait.stage) : 0;
+
   // Detail invoice yang sedang dibuka: `null` = daftar baris invoice.
   const [detail, setDetail] = useState<JenisDetailPayment | null>(null);
 
@@ -3114,7 +3236,98 @@ function SeksiFinanceValidate({
 
   return (
     <section className="space-y-3">
-      <JudulSeksi judul="Finance Validate" />
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <JudulSeksi judul="Finance Validate" />
+        <Link
+          to="/modul/approval-transactions"
+          onClick={onTutup}
+          className="pointer-events-auto inline-flex h-8 items-center gap-1.5 rounded-full border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+        >
+          <ExternalLink className="size-3.5" />
+          Buka Approval Transactions
+        </Link>
+      </div>
+
+      {/* Status otomatis dari Approval Transactions Kanban (Production & White Label) */}
+      {approvalTerkait && metaApproval ? (
+        <div
+          className={cn(
+            'pointer-events-auto space-y-3 rounded-xl border p-4',
+            approvalTerkait.tervalidasi
+              ? 'border-emerald-200 bg-emerald-50/60'
+              : 'border-amber-200 bg-amber-50/40'
+          )}
+        >
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="flex items-start gap-2.5">
+              {approvalTerkait.tervalidasi ? (
+                <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-emerald-600" />
+              ) : (
+                <span className={cn('mt-1.5 size-2.5 shrink-0 rounded-full', metaApproval.warna)} />
+              )}
+              <div>
+                <p className="text-sm font-semibold text-foreground">
+                  {approvalTerkait.tervalidasi
+                    ? 'Otomatis Tervalidasi dari Approval Transactions'
+                    : `Menunggu Validasi Finance (${metaApproval.label})`}
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  {approvalTerkait.tervalidasi
+                    ? `Divalidasi oleh ${approvalTerkait.validatedBy ?? 'Finance Livou'} pada ${approvalTerkait.validatedAt ?? approvalTerkait.tanggal}.`
+                    : 'Validasi dilakukan di papan Approval Transactions pada tahap Data Verification & Validation.'}
+                </p>
+              </div>
+            </div>
+            <span className="rounded-full border bg-background px-2.5 py-0.5 text-xs font-semibold tabular-nums">
+              {progressApproval}%
+            </span>
+          </div>
+
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-background/80">
+            <div
+              className={cn(
+                'h-full rounded-full transition-all',
+                approvalTerkait.tervalidasi ? 'bg-emerald-600' : 'bg-foreground'
+              )}
+              style={{ width: `${progressApproval}%` }}
+            />
+          </div>
+
+          <div className="grid gap-2 rounded-lg border bg-background/90 p-3 text-xs sm:grid-cols-3">
+            <div>
+              <span className="text-muted-foreground">Vendor &amp; Kategori</span>
+              <div className="font-medium text-foreground">
+                {approvalTerkait.vendor} · {approvalTerkait.mainCategory}
+              </div>
+            </div>
+            <div>
+              <span className="text-muted-foreground">Nominal &amp; Metode</span>
+              <div className="font-semibold tabular-nums text-foreground">
+                {rupiah(approvalTerkait.amount)} · {approvalTerkait.paymentType}
+              </div>
+            </div>
+            <div>
+              <span className="text-muted-foreground">Dokumen Terverifikasi</span>
+              <div className="truncate font-medium text-foreground">
+                {approvalTerkait.mutasiName || approvalTerkait.invoiceName || 'Belum dilampirkan'}
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div className="pointer-events-auto flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed bg-muted/20 p-3.5 text-xs text-muted-foreground">
+          <span>
+            Belum ada kartu approval pembayaran terhubung. Buat approval di step Invoice Product atau buka Approval Transactions Kanban.
+          </span>
+          <Link
+            to="/modul/approval-transactions"
+            onClick={onTutup}
+            className="font-medium text-primary hover:underline"
+          >
+            Approval Transactions →
+          </Link>
+        </div>
+      )}
 
       {/* Daftar baris invoice ⇄ detail invoice yang dipilih. */}
       <div className="overflow-hidden">
@@ -3166,21 +3379,24 @@ function SeksiFinanceValidate({
         </div>
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-2">
-        {JENIS_BUKTI_FINANCE_VALIDATE.map((j) => (
-          <KotakBukti
-            key={j.id}
-            jenis={j.id}
-            judul={j.judul}
-            terima={j.terima}
-            sudahAda={(bukti[j.id]?.length ?? 0) > 0}
-            berkas={bukti[j.id] ?? []}
-            terkunci={terkunci ?? false}
-            aksi={aksi}
-            kartu={kartu}
-          />
-        ))}
-      </div>
+      {/* Fallback unggah SS mutasi manual hanya bila belum tervalidasi otomatis dari Approval Kanban */}
+      {!approvalTerkait?.tervalidasi && (
+        <div className="grid gap-3 sm:grid-cols-2">
+          {JENIS_BUKTI_FINANCE_VALIDATE.map((j) => (
+            <KotakBukti
+              key={j.id}
+              jenis={j.id}
+              judul={j.judul}
+              terima={j.terima}
+              sudahAda={(bukti[j.id]?.length ?? 0) > 0}
+              berkas={bukti[j.id] ?? []}
+              terkunci={terkunci ?? false}
+              aksi={aksi}
+              kartu={kartu}
+            />
+          ))}
+        </div>
+      )}
     </section>
   );
 }

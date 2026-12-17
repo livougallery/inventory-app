@@ -81,12 +81,23 @@ export interface SpesifikasiAksesori {
   jenis?: string;
 }
 
+export type ModeRoundingPricing =
+  | 'none'
+  | 'ceil-1000'
+  | 'ceil-5000'
+  | 'ceil-10000'
+  | 'psikologis-9000'
+  | 'manual';
+
 export interface KomponenPricingPersen {
   operasional: number;
   manpower: number;
   marketing: number;
   creative: number;
   marketplaceFee: number;
+  margin: number;
+  roundingMode: ModeRoundingPricing;
+  roundingManual: number;
 }
 
 export interface DetailKartu {

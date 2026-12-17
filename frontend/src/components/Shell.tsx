@@ -15,6 +15,7 @@ import {
   PackageCheck,
   ListTree,
   ClipboardList,
+  ClipboardCheck,
   TrendingUp,
 } from 'lucide-react';
 import { Separator } from '@/components/ui/separator';
@@ -107,12 +108,9 @@ const papanProgress: NavItem[] = [
     section: 'Progress',
   },
   {
-    path: '/modul/material-fulfillment',
-    label: 'Material Fulfillment',
-    // Ikon keranjang, bukan papan: bentuknya sama dengan menu di atasnya,
-    // dan yang membedakannya di sidebar adalah MENU-nya — isi keduanya
-    // Purchase, satu untuk bahan jadi dan satu untuk bahan mentah.
-    icon: ShoppingCart,
+    path: '/modul/approval-transactions',
+    label: 'Approval Transactions',
+    icon: ClipboardCheck,
     section: 'Progress',
   },
 ];

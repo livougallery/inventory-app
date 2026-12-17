@@ -87,10 +87,7 @@ function createApp(options = {}) {
     '/modul/hpp-harga-jual',
     '/modul/barang-datang',
     '/modul/bom-hpp',
-    // Material Fulfillment — halaman yang diisi dari ticket 11e. Tanpa baris ini
-    // rute ada di App.tsx tapi dijawab 404, persis seperti yang dicegat
-    // tests/spaRoutes.test.js.
-    '/modul/material-fulfillment'
+    '/modul/approval-transactions'
   ]);
 
 

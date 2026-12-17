@@ -20,13 +20,17 @@ import {
   totalPcs,
 } from './data-kanban';
 import {
+  barisShipmentUntuk,
   gerbangHpp,
-  hasilHppLiveUntukKartu,
   type BarisShipmentRingkas,
-  type KeadaanHppLive,
   type SumberPapan,
 } from './hpp';
 import type { BuktiHppPrice } from './SeksiHppPrice';
+import {
+  cariApprovalUntukKartu,
+  stageMetaApproval,
+  type KartuApproval,
+} from '@/lib/approvalStore';
 
 // ===== Kartu papan =====
 //
@@ -85,15 +89,8 @@ export interface KonteksBadge {
   buktiTahap: BuktiTahapAkhir;
   kedatangan: KedatanganKartu;
   temuanTertutup: Record<string, string[]>;
-  /**
-   * Hasil HPP live bersama dari Papan (peta cardId -> hasil mapper).
-   * Badge Production membaca ini — hasil yang sama dengan seksi HPP dan
-   * tombol Lanjut popup. Kosong/memuat/error = badge jujur belum bisa
-   * dinilai, bukan hijau.
-   */
-  hppLive?: KeadaanHppLive;
-  /** @deprecated Shipment contoh tidak lagi dipakai gerbang/badge. */
-  barisHpp?: readonly BarisShipmentRingkas[];
+  barisHpp: readonly BarisShipmentRingkas[];
+  approvals?: readonly KartuApproval[];
 }
 
 /**
@@ -194,35 +191,23 @@ function badgeStage(
     return { teks: `Bukti ${bukti.terisi}/${bukti.total}${ekor}`, lengkap: false };
   }
   if (stageId === 'hpp-price') {
-    // Production: hasil mapper live yang sama dengan Seksi/tombol Lanjut.
-    // White Label: payment tahap akhir kartu live. Shipment contoh dan
-    // ambiguitas nama produk tidak lagi menahan/membuka badge.
-    if (konteks.sumber === 'production') {
-      if (!konteks.hppLive || konteks.hppLive.status === 'memuat') {
-        return { teks: 'Memuat Register/FIFO…', lengkap: false };
-      }
-      if (konteks.hppLive.status !== 'siap') {
-        return { teks: 'Register/FIFO gagal dimuat', lengkap: false };
-      }
-    }
-    const gerbang =
-      konteks.sumber === 'production'
-        ? gerbangHpp(kartu, konteks.sumber, kartu.detail.ongkosJahit, undefined, {
-            hasilLive: hasilHppLiveUntukKartu(
-              kartu,
-              konteks.hppLive?.perKartu.get(kartu.id),
-            ),
-            keadaanLive: konteks.hppLive,
-          })
-        : gerbangHpp(kartu, konteks.sumber, kartu.detail.ongkosJahit);
+    const { baris: shipment, produkAmbigu } =
+      konteks.sumber === 'whitelabel'
+        ? barisShipmentUntuk(kartu, konteks.barisHpp)
+        : { baris: null, produkAmbigu: null };
+    if (produkAmbigu) return { teks: 'Produk ambigu di shipment', lengkap: false };
+    const gerbang = gerbangHpp(
+      kartu,
+      konteks.sumber,
+      kartu.detail.ongkosJahit,
+      shipment ?? undefined
+    );
     if (!gerbang.bolehLanjut) {
       return {
         teks:
           konteks.sumber === 'production'
-            ? kartu.detail.ongkosJahit?.perPcs
-              ? 'HPP belum bisa dihitung'
-              : 'Ongkos jahit belum diisi'
-            : 'Payment belum lengkap',
+            ? 'Ongkos jahit belum diisi'
+            : 'Data ongkos belum ada',
         lengkap: false,
       };
     }
@@ -237,14 +222,23 @@ function badgeStage(
       : { teks: `Bukti HPP ${terisi}/${JENIS_BUKTI_HPP.length}`, lengkap: false };
   }
   if (stageId === 'finance-validate') {
-    // (fany 2026-11-10): tidak ada lagi hitungan temuan — stage ini cuma
-    // upload SS mutasi rekening, dan badge-nya mengikuti gerbang yang sama:
-    // SS belum diunggah = amber, sudah = hijau.
+    const approval = cariApprovalUntukKartu(
+      konteks.approvals ?? [],
+      kartu.id,
+      kartu.workcode
+    );
+    if (approval?.tervalidasi) {
+      return { teks: 'Tervalidasi (Approval)', lengkap: true };
+    }
     const sudahAda =
       (konteks.buktiTahap[kartu.id]?.[JENIS_BUKTI_FINANCE_VALIDATE[0].id]?.length ?? 0) > 0;
-    return sudahAda
-      ? { teks: 'Validasi lengkap', lengkap: true }
-      : { teks: 'Bukti mutasi 0/1', lengkap: false };
+    if (sudahAda) {
+      return { teks: 'Validasi lengkap', lengkap: true };
+    }
+    if (approval) {
+      return { teks: `Approval: ${stageMetaApproval(approval.stage).label}`, lengkap: false };
+    }
+    return { teks: 'Menunggu approval', lengkap: false };
   }
   return null;
 }

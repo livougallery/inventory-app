@@ -7,7 +7,7 @@ import RegisterProduk from './pages/RegisterProduk';
 import Whitelabel from './pages/Whitelabel';
 import ProductionFulfillment from './pages/ProductionFulfillment';
 import PapanProduksi from './pages/production-fulfillment/PapanProduksi';
-import MaterialFulfillment from './pages/MaterialFulfillment';
+import ApprovalTransactions from './pages/ApprovalTransactions';
 import HppPratinjau from './pages/HppPratinjau';
 import HppHargaJual from './pages/HppHargaJual';
 import BarangDatang from './pages/BarangDatang';
@@ -81,14 +81,9 @@ function App() {
           <PapanProduksi />
         </Shell>
       } />
-      {/* Material Fulfillment, section PROGRESS juga. Prefix-nya tetap
-          `/modul/` seperti route lain — belum ada segmen `/progress/` di app
-          ini, dan production-fulfillment yang juga di PROGRESS tetap di
-          `/modul/production-fulfillment`. Memindahkan seluruh halaman PROGRESS
-          ke `/progress/*` adalah migrasi tersendiri, bukan ikut di tiket ini. */}
-      <Route path="/modul/material-fulfillment" element={
+      <Route path="/modul/approval-transactions" element={
         <Shell>
-          <MaterialFulfillment />
+          <ApprovalTransactions />
         </Shell>
       } />
       {/* Tabel 40 kolomnya, tetap di Master Data. URL-nya baru dan terpisah,

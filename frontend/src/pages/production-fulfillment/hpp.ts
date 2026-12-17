@@ -1,4 +1,4 @@
-import type { KartuPdff, KomponenPricingPersen } from './data-kanban';
+import type { KartuPdff, KomponenPricingPersen, ModeRoundingPricing } from './data-kanban';
 import { AKHIRAN_WORKCODE, MARGIN_HARGA_JUAL, totalPcs } from './data-kanban';
 
 // ===== HPP: dua mode, dua rumus =====
@@ -518,10 +518,16 @@ export function hargaJual(
   return hitungPricingHargaJual(hpp, pricing).hargaJualFinal ?? presisiFix(hpp);
 }
 
-// ===== Pricing Harga Jual Final (komponen persentase fleksibel) =====
+// ===== Pricing Harga Jual Final (komponen persentase fleksibel + margin + rounding) =====
 
-export type { KomponenPricingPersen };
-export type KunciKomponenPricing = keyof KomponenPricingPersen;
+export type { KomponenPricingPersen, ModeRoundingPricing };
+export type KunciKomponenPricing =
+  | 'operasional'
+  | 'manpower'
+  | 'marketing'
+  | 'creative'
+  | 'marketplaceFee'
+  | 'margin';
 
 export interface DefinisiKomponenPricing {
   id: KunciKomponenPricing;
@@ -534,7 +540,25 @@ export const DAFTAR_KOMPONEN_PRICING: readonly DefinisiKomponenPricing[] = [
   { id: 'marketing', label: 'Marketing' },
   { id: 'creative', label: 'Creative' },
   { id: 'marketplaceFee', label: 'Marketplace Fee' },
+  { id: 'margin', label: 'Margin' },
 ] as const;
+
+export interface OpsiRoundingPricing {
+  id: ModeRoundingPricing;
+  label: string;
+  labelRingkas: string;
+}
+
+export const DAFTAR_MODE_ROUNDING: readonly OpsiRoundingPricing[] = [
+  { id: 'none', label: 'Tanpa rounding', labelRingkas: 'tanpa rounding' },
+  { id: 'ceil-1000', label: 'Ke atas Rp 1.000', labelRingkas: 'rounding Rp 1.000' },
+  { id: 'ceil-5000', label: 'Ke atas Rp 5.000', labelRingkas: 'rounding Rp 5.000' },
+  { id: 'ceil-10000', label: 'Ke atas Rp 10.000', labelRingkas: 'rounding Rp 10.000' },
+  { id: 'psikologis-9000', label: 'Akhir 9.000', labelRingkas: 'rounding .9.000' },
+  { id: 'manual', label: 'Manual (Rp)', labelRingkas: 'rounding manual' },
+] as const;
+
+const SET_MODE_ROUNDING = new Set<string>(DAFTAR_MODE_ROUNDING.map((o) => o.id));
 
 export const DEFAULT_PRICING_PERSEN: KomponenPricingPersen = {
   operasional: 15,
@@ -542,6 +566,9 @@ export const DEFAULT_PRICING_PERSEN: KomponenPricingPersen = {
   marketing: 15,
   creative: 10,
   marketplaceFee: 15,
+  margin: 30,
+  roundingMode: 'ceil-1000',
+  roundingManual: 0,
 };
 
 export interface BarisPricingHargaJual {
@@ -557,23 +584,76 @@ export interface HasilPricingHargaJual {
   persen: KomponenPricingPersen;
   baris: BarisPricingHargaJual[];
   totalPersen: number;
-  /** Jumlah nominal seluruh komponen, atau `null` bila HPP belum tersedia. */
+  /** Jumlah nominal seluruh komponen (termasuk margin), atau `null` bila HPP belum tersedia. */
   totalKomponen: number | null;
-  /** `hpp + totalKomponen`, atau `null` bila HPP belum tersedia. */
+  /** `hpp + totalKomponen` sebelum pembulatan, atau `null` bila HPP belum tersedia. */
+  hargaSebelumRounding: number | null;
+  roundingMode: ModeRoundingPricing;
+  roundingManual: number;
+  /** Selisih pembulatan (`hargaJualFinal - hargaSebelumRounding`), atau `null` bila HPP belum tersedia. */
+  nominalRounding: number | null;
+  /** Harga jual final sesudah rounding, atau `null` bila HPP belum tersedia. */
   hargaJualFinal: number | null;
+  /** Persentase efektif `hargaJualFinal / hpp × 100`, atau `100 + totalPersen` bila HPP belum tersedia/nol. */
+  persenEfektif: number;
 }
 
 export function normalisasiPricingPersen(
   nilai?: Partial<KomponenPricingPersen>
 ): KomponenPricingPersen {
-  const bersih = (v: number | undefined, bawaan: number) =>
+  const bersihPersen = (v: number | undefined, bawaan: number) =>
     typeof v === 'number' && Number.isFinite(v) && v >= 0 ? presisiFix(v) : bawaan;
+  const roundingMode: ModeRoundingPricing =
+    typeof nilai?.roundingMode === 'string' && SET_MODE_ROUNDING.has(nilai.roundingMode)
+      ? (nilai.roundingMode as ModeRoundingPricing)
+      : DEFAULT_PRICING_PERSEN.roundingMode;
+  const roundingManual =
+    typeof nilai?.roundingManual === 'number' && Number.isFinite(nilai.roundingManual)
+      ? presisiFix(nilai.roundingManual)
+      : DEFAULT_PRICING_PERSEN.roundingManual;
+
   return {
-    operasional: bersih(nilai?.operasional, DEFAULT_PRICING_PERSEN.operasional),
-    manpower: bersih(nilai?.manpower, DEFAULT_PRICING_PERSEN.manpower),
-    marketing: bersih(nilai?.marketing, DEFAULT_PRICING_PERSEN.marketing),
-    creative: bersih(nilai?.creative, DEFAULT_PRICING_PERSEN.creative),
-    marketplaceFee: bersih(nilai?.marketplaceFee, DEFAULT_PRICING_PERSEN.marketplaceFee),
+    operasional: bersihPersen(nilai?.operasional, DEFAULT_PRICING_PERSEN.operasional),
+    manpower: bersihPersen(nilai?.manpower, DEFAULT_PRICING_PERSEN.manpower),
+    marketing: bersihPersen(nilai?.marketing, DEFAULT_PRICING_PERSEN.marketing),
+    creative: bersihPersen(nilai?.creative, DEFAULT_PRICING_PERSEN.creative),
+    marketplaceFee: bersihPersen(nilai?.marketplaceFee, DEFAULT_PRICING_PERSEN.marketplaceFee),
+    margin: bersihPersen(nilai?.margin, DEFAULT_PRICING_PERSEN.margin),
+    roundingMode,
+    roundingManual,
+  };
+}
+
+export function terapkanRoundingHarga(
+  hargaSebelumRounding: number,
+  mode: ModeRoundingPricing,
+  roundingManual: number
+): { hargaJualFinal: number; nominalRounding: number } {
+  const dasar = presisiFix(Math.max(0, hargaSebelumRounding));
+  let final = dasar;
+
+  if (mode === 'ceil-1000') {
+    final = Math.ceil(dasar / 1000) * 1000;
+  } else if (mode === 'ceil-5000') {
+    final = Math.ceil(dasar / 5000) * 5000;
+  } else if (mode === 'ceil-10000') {
+    final = Math.ceil(dasar / 10000) * 10000;
+  } else if (mode === 'psikologis-9000') {
+    if (dasar <= 0) {
+      final = 0;
+    } else if (dasar <= 9000) {
+      final = 9000;
+    } else {
+      final = Math.ceil((dasar - 9000) / 10000) * 10000 + 9000;
+    }
+  } else if (mode === 'manual') {
+    final = presisiFix(Math.max(0, dasar + roundingManual));
+  }
+
+  final = presisiFix(final);
+  return {
+    hargaJualFinal: final,
+    nominalRounding: presisiFix(final - dasar),
   };
 }
 
@@ -599,18 +679,36 @@ export function hitungPricingHargaJual(
       baris,
       totalPersen,
       totalKomponen: null,
+      hargaSebelumRounding: null,
+      roundingMode: persen.roundingMode,
+      roundingManual: persen.roundingManual,
+      nominalRounding: null,
       hargaJualFinal: null,
+      persenEfektif: presisiFix(100 + totalPersen),
     };
   }
   const totalKomponen = presisiFix(baris.reduce((s, b) => s + (b.nominal ?? 0), 0));
-  const hargaJualFinal = presisiFix(hpp + totalKomponen);
+  const hargaSebelumRounding = presisiFix(hpp + totalKomponen);
+  const { hargaJualFinal, nominalRounding } = terapkanRoundingHarga(
+    hargaSebelumRounding,
+    persen.roundingMode,
+    persen.roundingManual
+  );
+  const persenEfektif =
+    hpp > 0 ? presisiFix((hargaJualFinal / hpp) * 100) : presisiFix(100 + totalPersen);
+
   return {
     hpp,
     persen,
     baris,
     totalPersen,
     totalKomponen,
+    hargaSebelumRounding,
+    roundingMode: persen.roundingMode,
+    roundingManual: persen.roundingManual,
+    nominalRounding,
     hargaJualFinal,
+    persenEfektif,
   };
 }
 
