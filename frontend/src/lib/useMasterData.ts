@@ -44,6 +44,26 @@ function normalisasiMaster(master: SumberMasterApi): SumberMasterApi {
   };
 }
 
+// Retry terbatas khusus GET idempotent yang gagal di tunnel (502/503/504
+// atau network putus). Error permanen (401/500/validasi) langsung dilempar
+// supaya halaman menampilkan error jujur, bukan menunggu percuma. POST
+// snapshot HPP tidak lewat sini dan tidak pernah di-retry.
+async function denganRetryGet<T>(muat: () => Promise<T>): Promise<T> {
+  const jedaMs = [400, 1000];
+  for (let percobaan = 0; ; percobaan += 1) {
+    try {
+      return await muat();
+    } catch (err) {
+      const pesan = err instanceof Error ? err.message : '';
+      const sementara =
+        /HTTP (502|503|504)\b/.test(pesan) ||
+        /failed to fetch|network|load failed/i.test(pesan);
+      if (!sementara || percobaan >= jedaMs.length) throw err;
+      await new Promise((resolve) => setTimeout(resolve, jedaMs[percobaan]));
+    }
+  }
+}
+
 async function muatKartuMaster(sumber: 'production' | 'whitelabel'): Promise<KartuMasterData[]> {
   const hasil = await muatKartu(sumber);
   if (hasil.tabelBelumAda) {
@@ -66,16 +86,20 @@ async function muatMasterData(pilihan: PilihanSumberMasterData): Promise<HasilMa
   const { register, production, whitelabel, master } = pilihan;
   const [registerRows, productionRows, whitelabelRows, masterRows] = await Promise.all([
     register
-      ? apiJson<{ ok: true; data: ProdukApi[] }>('/api/register-produk/products/register').then(
-          (hasil) => hasil.data,
-        )
+      ? denganRetryGet(() =>
+          apiJson<{ ok: true; data: ProdukApi[] }>('/api/register-produk/products/register'),
+        ).then((hasil) => hasil.data)
       : Promise.resolve([] as ProdukApi[]),
-    production ? muatKartuMaster('production') : Promise.resolve([] as KartuMasterData[]),
-    whitelabel ? muatKartuMaster('whitelabel') : Promise.resolve([] as KartuMasterData[]),
+    production
+      ? denganRetryGet(() => muatKartuMaster('production'))
+      : Promise.resolve([] as KartuMasterData[]),
+    whitelabel
+      ? denganRetryGet(() => muatKartuMaster('whitelabel'))
+      : Promise.resolve([] as KartuMasterData[]),
     master
-      ? apiJson<{ ok: true; data: SumberMasterApi }>('/api/master-data').then((hasil) =>
-          normalisasiMaster(hasil.data),
-        )
+      ? denganRetryGet(() =>
+          apiJson<{ ok: true; data: SumberMasterApi }>('/api/master-data'),
+        ).then((hasil) => normalisasiMaster(hasil.data))
       : Promise.resolve(MASTER_KOSONG),
   ]);
   return petakanMasterData({

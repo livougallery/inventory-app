@@ -221,10 +221,11 @@ Satu pengiriman barang White Label dari vendor luar negeri, berkode sendiri
 **Tertutup**:
 Kartu yang sudah melewati Finance Validate. Isinya terkunci permanen.
 
-**Harga Jual**:
-Selalu dihitung dari HPP dengan **margin global yang sama untuk semua produk**, bukan
-margin per produk atau per kanal. Jadi mengubah margin mengubah semua harga jual
-sekaligus.
+**Harga Jual Final**:
+Dihitung dari HPP ditambah **komponen pricing persentase per kartu** (Biaya
+Operasional, Manpower, Marketing, Creative, Marketplace Fee; bawaan total 65%),
+dapat diubah di stage HPP & Price dan tersimpan per kartu. Progress, Master
+Data, dan Report memakai rumus yang sama.
 _Avoid_: selling price, harga e-commerce
 
 **Jumlah Upload POS**:

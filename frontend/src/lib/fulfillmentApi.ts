@@ -125,7 +125,14 @@ export function kartuKeBaris(
     aksesori: kartu.detail.aksesori,
     kain: kartu.detail.kain,
     label_tersedia: kartu.detail.labelTersedia,
-    tahap_akhir: kartu.tahapAkhir ?? {},
+    // Pricing harga jual final menempel di tahap_akhir (JSONB existing):
+    // detail.pricingHargaJual adalah bentuk layar, tahap_akhir slot simpannya.
+    tahap_akhir: {
+      ...(kartu.tahapAkhir ?? {}),
+      ...(kartu.detail.pricingHargaJual
+        ? { pricingHargaJual: kartu.detail.pricingHargaJual }
+        : {}),
+    },
     cutting_pcs: simpanan?.cuttingPcs ?? {},
     kedatangan: simpanan?.kedatangan ?? [],
     riwayat_kembalikan: simpanan?.riwayatKembalikan ?? [],
@@ -172,6 +179,9 @@ export function barisKeKartu(baris: BarisKartu): {
       kain: sebagaiArray<SpesifikasiKain>(baris.kain),
       ...(baris.ongkos_jahit_per_pcs != null
         ? { ongkosJahit: { perPcs: baris.ongkos_jahit_per_pcs } }
+        : {}),
+      ...(baris.tahap_akhir?.pricingHargaJual
+        ? { pricingHargaJual: baris.tahap_akhir.pricingHargaJual }
         : {}),
     },
     ...(baris.draft ? { draft: true as const } : {}),

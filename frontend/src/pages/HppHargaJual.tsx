@@ -47,8 +47,11 @@ import {
   Search,
   TriangleAlert,
 } from 'lucide-react';
-import { type KartuPdff } from './production-fulfillment/data-kanban';
-import { MARGIN_HARGA_JUAL } from './production-fulfillment/hpp';
+import {
+  type KartuPdff,
+  type KomponenPricingPersen,
+} from './production-fulfillment/data-kanban';
+import { hitungPricingHargaJual } from './production-fulfillment/hpp';
 
 // ===== Halaman "HPP & Harga Jual" (live, section Report) =====
 //
@@ -140,6 +143,7 @@ export interface BarisHarga {
   /** `null` kalau HPP belum bisa dihitung — JANGAN diubah jadi 0. */
   hpp: number | null;
   hargaJual: number | null;
+  pricingHargaJual: KomponenPricingPersen;
   status: 'Terhitung' | 'Tertahan';
   /** Alasan gabungan saat tertahan, `null` saat terhitung. */
   keterangan: string | null;
@@ -185,7 +189,10 @@ function entriDariSnapshot(snap: SnapshotHpp, kartuId: string): EntriRiwayat {
     tanggal: tanggalSnapshot(snap.createdAt),
     pcs: snap.pcs,
     hpp: snap.hpp,
-    hargaJual: snap.hargaJual ?? snap.hpp * MARGIN_HARGA_JUAL,
+    hargaJual:
+      snap.hargaJual ??
+      hitungPricingHargaJual(snap.hpp, snap.detail?.pricingHargaJual).hargaJualFinal ??
+      snap.hpp,
     ini: snap.cardId === kartuId,
     belumSnapshot: false,
     detail: snap.detail,
@@ -242,7 +249,7 @@ function payloadDariKartu(kartu: BarisHppKartu): Record<string, unknown> | null 
     pcs: kartu.pcs,
     hpp: kartu.hpp,
     harga_jual: kartu.hargaJual,
-    detail: kartu.detail ?? {},
+    detail: { ...(kartu.detail ?? {}), pricingHargaJual: kartu.pricingHargaJual },
   };
 }
 
@@ -297,7 +304,7 @@ function riwayatUntukKartu(
         tanggal: 'Saat ini',
         pcs: kartu.pcs,
         hpp: kartu.hpp,
-        hargaJual: kartu.hargaJual ?? kartu.hpp * MARGIN_HARGA_JUAL,
+        hargaJual: kartu.hargaJual ?? kartu.hpp,
         ini: true,
         belumSnapshot: true,
         detail: kartu.detail,
@@ -355,6 +362,7 @@ export function susunBaris(data: HasilMasterData): BarisHarga[] {
     pcs: kartu.pcs,
     hpp: kartu.hpp,
     hargaJual: kartu.hargaJual,
+    pricingHargaJual: kartu.pricingHargaJual,
     status: kartu.hpp !== null ? 'Terhitung' : 'Tertahan',
     keterangan: kartu.hppAlasan.length > 0 ? kartu.hppAlasan.join(' ') : null,
     alasanList: kartu.hppAlasan,
@@ -384,7 +392,7 @@ export function payloadSnapshot(
         pcs: b.pcs,
         hpp: b.hpp,
         harga_jual: b.hargaJual,
-        detail: b.detail ?? {},
+        detail: { ...(b.detail ?? {}), pricingHargaJual: b.pricingHargaJual },
       }))
       .filter((snapshot) => !sudahAda.has(fingerprintSatuSnapshot(snapshot))),
   };
@@ -509,6 +517,35 @@ function PerhitunganDetail({
         kiri={`Total biaya ÷ ${pcs} pcs`}
         kanan={`${rupiah(total)} ÷ ${pcs} = ${rupiahPresisi(hpp)}`}
       />
+      {(() => {
+        const pricing = hitungPricingHargaJual(hpp, detail.pricingHargaJual);
+        return (
+          <div className="rounded-lg border p-3 text-sm">
+            <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              Pricing Harga Jual Final
+            </div>
+            <dl className="space-y-1">
+              {pricing.baris.map((b) => (
+                <div key={b.id} className="flex items-center justify-between gap-3">
+                  <dt className="text-muted-foreground">
+                    {b.label}{' '}
+                    <span className="tabular-nums">
+                      ({String(b.persen).replace('.', ',')}%)
+                    </span>
+                  </dt>
+                  <dd className="tabular-nums">{b.nominal === null ? '—' : rupiah(b.nominal)}</dd>
+                </div>
+              ))}
+              <div className="flex items-center justify-between gap-3 border-t pt-1 font-semibold">
+                <dt>Harga Jual Final</dt>
+                <dd className="tabular-nums">
+                  {pricing.hargaJualFinal === null ? '—' : rupiah(pricing.hargaJualFinal)}
+                </dd>
+              </div>
+            </dl>
+          </div>
+        );
+      })()}
     </div>
   );
 }
@@ -701,8 +738,12 @@ export function IsiPopupHarga({
             <div className="mt-0.5 text-lg font-semibold tabular-nums">
               {baris.hargaJual === null ? '—' : rupiah(baris.hargaJual)}
             </div>
-            <div className="text-[11px] text-muted-foreground">
-              HPP × {String(MARGIN_HARGA_JUAL).replace('.', ',')}
+            <div className="text-[11px] text-muted-foreground tabular-nums">
+              HPP +{' '}
+              {String(
+                hitungPricingHargaJual(baris.hpp, baris.pricingHargaJual).totalPersen,
+              ).replace('.', ',')}
+              % komponen pricing
             </div>
           </div>
           <div className="rounded-lg border bg-muted/30 p-3">

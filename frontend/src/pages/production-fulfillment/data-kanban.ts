@@ -81,6 +81,14 @@ export interface SpesifikasiAksesori {
   jenis?: string;
 }
 
+export interface KomponenPricingPersen {
+  operasional: number;
+  manpower: number;
+  marketing: number;
+  creative: number;
+  marketplaceFee: number;
+}
+
 export interface DetailKartu {
   designCode: string;
   kategori: string;
@@ -104,6 +112,13 @@ export interface DetailKartu {
    * jahit di sini.
    */
   ongkosJahit?: { perPcs: number };
+  /**
+   * Persentase komponen pricing harga jual final per kartu (dapat diubah di
+   * stage HPP & Price). Opsional — bila belum diatur, memakai bawaan di `hpp.ts`.
+   * Disimpan persisten lewat `tahap_akhir.pricingHargaJual` (lihat
+   * fulfillmentApi) supaya tidak perlu kolom/DDL baru.
+   */
+  pricingHargaJual?: KomponenPricingPersen;
 }
 
 export interface KartuPdff {
@@ -247,6 +262,12 @@ export interface DataTahapAkhir {
    * dua bukti. Kosong berarti belum dicatat, bukan belum diunggah.
    */
   voucherIdImportPos?: string;
+  /**
+   * Persentase pricing harga jual final — slot simpan persisten untuk
+   * `detail.pricingHargaJual`. Di layar dibaca lewat detail; di database
+   * menempel di JSONB tahap_akhir yang sudah ada.
+   */
+  pricingHargaJual?: KomponenPricingPersen;
 }
 
 export interface BarisBahan {
@@ -522,6 +543,12 @@ export const AKHIRAN_WORKCODE: Record<'production' | 'whitelabel', string> = {
  * Kalau margin yang benar berbeda, ubah hanya baris ini — harga jual di
  * halaman HPP, di tabel Production Fulfillment, dan di kartu popup semuanya
  * membaca konstanta yang sama.
+ */
+/**
+ * @deprecated Harga jual final sekarang HPP + komponen pricing persentase
+ * per kartu (`hitungPricingHargaJual` di hpp.ts, commit master 796a0ac).
+ * Konstanta margin global lama dipertahankan hanya agar pemanggil lama tidak
+ * pecah; jangan pakai untuk angka baru.
  */
 export const MARGIN_HARGA_JUAL = 2.4;
 

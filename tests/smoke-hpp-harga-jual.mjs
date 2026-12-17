@@ -93,6 +93,7 @@ const register = [{
 }];
 
 const kartuProd = kartu('p-1', 'Produk Baru', 'CSC-TOP-99', {}, 5000);
+kartuProd.detail.pricingHargaJual = { operasional: 10, manpower: 5, marketing: 15, creative: 5, marketplaceFee: 15 };
 const kartuCsc = kartu('p-csc', 'Produk CSC', 'CSC-TOP-77', {}, 15000);
 kartuCsc.detail.kain = [{ nama: 'Kain Generik', satuan: 'yard', perWarna: { BLK: { perPcs: 2 } } }];
 const kartuWl = kartu('w-1', 'Produk Impor', 'CSC-IMP-01',
@@ -317,7 +318,7 @@ const wlKosong = baris.find((b) => b.id === 'w-2');
 
 // HPP Production: kain 20 yard x 100 + CMT 5000x10 = 52000 / 10 = 5200.
 cek('baris current per kartu live', baris.length === 4 && prod?.sumber === 'Production' && wl?.sumber === 'White Label', JSON.stringify(baris.map((b) => b.id)));
-cek('HPP Production dari Register+FIFO+CMT', dekat(prod?.hpp, 5200) && dekat(prod?.hargaJual, 12480), JSON.stringify(prod));
+cek('HPP Production dari Register+FIFO+CMT, harga jual final pricing kartu 50%', dekat(prod?.hpp, 5200) && dekat(prod?.hargaJual, 7800), JSON.stringify(prod));
 cek('SKU dari design code tanpa prefix ganda', prod?.sku === 'LVU-TOP-99' && hasil.skuLangsung === 'LVU-TOP-99', prod?.sku + '/' + hasil.skuLangsung);
 cek('kartu CSC tertahan beralasan Register dan kain generik', csc?.hpp === null && csc?.status === 'Tertahan' && csc.alasanList.some((a) => a.includes('belum terdaftar di Register')) && csc.alasanList.some((a) => a.includes('Kain Generik')), JSON.stringify(csc?.alasanList));
 cek('HPP White Label dari tahapAkhir dibagi pcs kartu', dekat(wl?.hpp, 102000), JSON.stringify(wl));

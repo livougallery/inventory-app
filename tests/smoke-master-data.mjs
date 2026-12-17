@@ -515,7 +515,7 @@ cek('Bukti PDFF dari files owner fulfillment persis, alias register-plan terpeta
 cek('Bukti mutasi rekening terpetakan ke finance PDFF', pdff?.buktiMutasiRekening === '/uploads/mutasi-rekening.jpg', JSON.stringify(pdff));
 cek('Files owner_type salah/workcode/shipment tidak dicocokkan', pdff?.invoiceProduct !== '/uploads/salah-owner.jpg' && pdff?.invoiceProduct !== '/uploads/workcode-owner.jpg' && wl?.invoiceLogistic === '/uploads/inv-log.pdf' && hasil.whitelabel.find((r) => r.codeShipment === 'SH-LEGACY-001')?.invoiceLogistic === null);
 cek('HPP Production PDFF dari FIFO + CMT, benang tidak dihitung', dekat(pdff?.hpp, (19000 + 600 + 300000) / 60), JSON.stringify(pdff));
-cek('Harga jual PDFF mengikuti margin 2,4', dekat(pdff?.sellingPrice, ((19000 + 600 + 300000) / 60) * 2.4));
+cek('Harga jual final PDFF = HPP + pricing bawaan 65%', dekat(pdff?.sellingPrice, 8789.01));
 
 // Barang Datang.
 cek('Barang Datang hanya kedatangan final', hasil.barangDatang.filter((r) => r.workcodePdff === pdff?.workcodePdff).length === 2);

@@ -24,13 +24,17 @@ import { urlUnggahan } from './api';
 import type { ProdukApi } from './registerProduk';
 import type { SimpananKartu } from './fulfillmentApi';
 import {
-  MARGIN_HARGA_JUAL,
   barisVarian,
   skuVarian,
   totalPcs,
   type KartuPdff,
   type Kedatangan,
+  type KomponenPricingPersen,
 } from '@/pages/production-fulfillment/data-kanban';
+import {
+  hitungPricingHargaJual,
+  normalisasiPricingPersen,
+} from '@/pages/production-fulfillment/hpp';
 
 // ===== Bentuk respons /api/master-data =====
 
@@ -371,6 +375,8 @@ export interface DetailHpp {
   /** Null bila ada komponen belum berharga — bukan jumlah sebagian. */
   totalBiaya: number | null;
   pcs: number;
+  /** Komponen pricing harga jual final saat snapshot/current dihitung. */
+  pricingHargaJual?: KomponenPricingPersen;
 }
 
 /** HPP satu kartu live — sumber baris Report HPP & Harga Jual. */
@@ -385,6 +391,8 @@ export interface BarisHppKartu {
   pcs: number;
   hpp: number | null;
   hargaJual: number | null;
+  /** Persentase pricing ternormalisasi (bawaan bila kartu belum mengatur). */
+  pricingHargaJual: KomponenPricingPersen;
   hppAlasan: string[];
   detail: DetailHpp | null;
 }
@@ -1967,7 +1975,7 @@ function petakanProductionFulfillment(
         financeValidateProducts: '',
         financeValidateLogistics: '',
         hpp,
-        sellingPrice: hpp === null ? null : hpp * MARGIN_HARGA_JUAL,
+        sellingPrice: hitungPricingHargaJual(hpp, kartu.detail.pricingHargaJual).hargaJualFinal,
         hppAlasan: hasilHpp?.alasan ?? [],
         hppDetail: hasilHpp?.detail ?? null,
       });
@@ -2017,11 +2025,19 @@ export function normalisasiDetailHpp(detail: unknown, pcsCadangan = 0): DetailHp
     : {};
   const totalTersimpan = angka(ambil(obj, ['totalBiaya', 'total_biaya', 'total']));
   const semuaBerbiaya = baris.every((b) => b.biaya !== null);
+  const pricingMentah = obj.pricingHargaJual;
   return {
     baris,
     totalBiaya:
       totalTersimpan ?? (semuaBerbiaya ? baris.reduce((t, b) => t + (b.biaya ?? 0), 0) : null),
     pcs: angka(ambil(obj, ['pcs'])) ?? pcsCadangan,
+    ...(pricingMentah && typeof pricingMentah === 'object'
+      ? {
+          pricingHargaJual: normalisasiPricingPersen(
+            pricingMentah as Partial<KomponenPricingPersen>,
+          ),
+        }
+      : {}),
   };
 }
 
@@ -2070,9 +2086,15 @@ export function petakanMasterData(sumber: SumberMasterData): HasilMasterData {
         batch: kartu.batch,
         pcs: totalPcs(kartu),
         hpp: nilai,
-        hargaJual: nilai === null ? null : nilai * MARGIN_HARGA_JUAL,
+        hargaJual: hitungPricingHargaJual(nilai, kartu.detail.pricingHargaJual).hargaJualFinal,
+        pricingHargaJual: normalisasiPricingPersen(kartu.detail.pricingHargaJual),
         hppAlasan: hasil?.alasan ?? [],
-        detail: hasil?.detail ?? null,
+        detail: hasil?.detail
+          ? {
+              ...hasil.detail,
+              pricingHargaJual: normalisasiPricingPersen(kartu.detail.pricingHargaJual),
+            }
+          : null,
       };
     }),
     ...sumber.whitelabel.map(({ kartu }) => {
@@ -2088,9 +2110,15 @@ export function petakanMasterData(sumber: SumberMasterData): HasilMasterData {
         batch: kartu.batch,
         pcs: totalPcs(kartu),
         hpp: nilai,
-        hargaJual: nilai === null ? null : nilai * MARGIN_HARGA_JUAL,
+        hargaJual: hitungPricingHargaJual(nilai, kartu.detail.pricingHargaJual).hargaJualFinal,
+        pricingHargaJual: normalisasiPricingPersen(kartu.detail.pricingHargaJual),
         hppAlasan: hasil?.alasan ?? [],
-        detail: hasil?.detail ?? null,
+        detail: hasil?.detail
+          ? {
+              ...hasil.detail,
+              pricingHargaJual: normalisasiPricingPersen(kartu.detail.pricingHargaJual),
+            }
+          : null,
       };
     }),
   ];

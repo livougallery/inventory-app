@@ -51,6 +51,7 @@ import type {
   DataProduksiBaru,
   DataTahapAkhir,
   KartuPdff,
+  KomponenPricingPersen,
   KedatanganKartu,
   KembalikanCutting,
   StagePapan,
@@ -936,6 +937,17 @@ export default function PapanFulfillment({
           },
         },
       })),
+    ubahPricingHargaJual: (k, pricingHargaJual) =>
+      setKartuUbah((lama) => ({
+        ...lama,
+        [k.id]: {
+          ...k,
+          detail: {
+            ...k.detail,
+            pricingHargaJual,
+          },
+        },
+      })),
     ubahPlanQty: (k, kunci, qty) => {
       // Pencocokan kunci meniru `barisVarian()` di `data-kanban.ts` persis:
       // `${kode}|${ukuran}`, dengan `#n` untuk duplikat ke-n. Menghitung
@@ -990,7 +1002,7 @@ export default function PapanFulfillment({
         // secara khusus. Pemanggilnyalah yang tahu kolom mana yang dia ubah —
         // lihat pemanggilan di `PopupKartu.tsx`, yang selalu memasangkan nama
         // kolom dengan jenis nilainya.
-        const peta = isi as Record<string, string | number | boolean | undefined>;
+        const peta = isi as Record<string, string | number | boolean | KomponenPricingPersen | undefined>;
         if (nilai === undefined) delete peta[kolom];
         else peta[kolom] = nilai;
         return { ...lama, [k.id]: isi };

@@ -1,4 +1,4 @@
-import type { KartuPdff } from './data-kanban';
+import type { KartuPdff, KomponenPricingPersen } from './data-kanban';
 import { AKHIRAN_WORKCODE, MARGIN_HARGA_JUAL, totalPcs } from './data-kanban';
 
 // ===== HPP: dua mode, dua rumus =====
@@ -414,9 +414,108 @@ export function barisShipmentUntuk(
 
 // ===== Harga jual =====
 
-/** Harga jual = HPP × margin global. Terhitung, bukan input. */
-export function hargaJual(hpp: number): number {
-  return presisiFix(hpp * MARGIN_HARGA_JUAL);
+// ===== Pricing Harga Jual Final (komponen persentase fleksibel) =====
+
+export type { KomponenPricingPersen };
+export type KunciKomponenPricing = keyof KomponenPricingPersen;
+
+export interface DefinisiKomponenPricing {
+  id: KunciKomponenPricing;
+  label: string;
+}
+
+export const DAFTAR_KOMPONEN_PRICING: readonly DefinisiKomponenPricing[] = [
+  { id: 'operasional', label: 'Biaya Operasional' },
+  { id: 'manpower', label: 'Manpower' },
+  { id: 'marketing', label: 'Marketing' },
+  { id: 'creative', label: 'Creative' },
+  { id: 'marketplaceFee', label: 'Marketplace Fee' },
+] as const;
+
+export const DEFAULT_PRICING_PERSEN: KomponenPricingPersen = {
+  operasional: 15,
+  manpower: 10,
+  marketing: 15,
+  creative: 10,
+  marketplaceFee: 15,
+};
+
+export interface BarisPricingHargaJual {
+  id: KunciKomponenPricing;
+  label: string;
+  persen: number;
+  /** `hpp × (persen / 100)`, atau `null` bila HPP belum tersedia. */
+  nominal: number | null;
+}
+
+export interface HasilPricingHargaJual {
+  hpp: number | null;
+  persen: KomponenPricingPersen;
+  baris: BarisPricingHargaJual[];
+  totalPersen: number;
+  /** Jumlah nominal seluruh komponen, atau `null` bila HPP belum tersedia. */
+  totalKomponen: number | null;
+  /** `hpp + totalKomponen`, atau `null` bila HPP belum tersedia. */
+  hargaJualFinal: number | null;
+}
+
+export function normalisasiPricingPersen(
+  nilai?: Partial<KomponenPricingPersen>
+): KomponenPricingPersen {
+  const bersih = (v: number | undefined, bawaan: number) =>
+    typeof v === 'number' && Number.isFinite(v) && v >= 0 ? presisiFix(v) : bawaan;
+  return {
+    operasional: bersih(nilai?.operasional, DEFAULT_PRICING_PERSEN.operasional),
+    manpower: bersih(nilai?.manpower, DEFAULT_PRICING_PERSEN.manpower),
+    marketing: bersih(nilai?.marketing, DEFAULT_PRICING_PERSEN.marketing),
+    creative: bersih(nilai?.creative, DEFAULT_PRICING_PERSEN.creative),
+    marketplaceFee: bersih(nilai?.marketplaceFee, DEFAULT_PRICING_PERSEN.marketplaceFee),
+  };
+}
+
+export function hitungPricingHargaJual(
+  hpp: number | null,
+  nilai?: Partial<KomponenPricingPersen>
+): HasilPricingHargaJual {
+  const persen = normalisasiPricingPersen(nilai);
+  const baris: BarisPricingHargaJual[] = DAFTAR_KOMPONEN_PRICING.map((k) => {
+    const p = persen[k.id];
+    return {
+      id: k.id,
+      label: k.label,
+      persen: p,
+      nominal: hpp === null ? null : presisiFix((hpp * p) / 100),
+    };
+  });
+  const totalPersen = presisiFix(baris.reduce((s, b) => s + b.persen, 0));
+  if (hpp === null) {
+    return {
+      hpp: null,
+      persen,
+      baris,
+      totalPersen,
+      totalKomponen: null,
+      hargaJualFinal: null,
+    };
+  }
+  const totalKomponen = presisiFix(baris.reduce((s, b) => s + (b.nominal ?? 0), 0));
+  const hargaJualFinal = presisiFix(hpp + totalKomponen);
+  return {
+    hpp,
+    persen,
+    baris,
+    totalPersen,
+    totalKomponen,
+    hargaJualFinal,
+  };
+}
+
+/** Harga jual final = HPP + komponen pricing persentase kartu. Terhitung, bukan input bebas. */
+export function hargaJual(
+  hpp: number,
+  pricing?: Partial<KomponenPricingPersen>,
+): number {
+  return hitungPricingHargaJual(hpp, pricing).hargaJualFinal ?? presisiFix(hpp);
 }
 
 // ===== Pengecek workcode =====
@@ -655,7 +754,7 @@ export function gerbangHpp(
       alasanList: [],
       peringatan,
       hpp: hasil.hpp,
-      sellingPrice: hargaJual(hasil.hpp),
+      sellingPrice: hargaJual(hasil.hpp, kartu.detail.pricingHargaJual),
     };
   }
 
@@ -699,7 +798,7 @@ export function gerbangHpp(
       alasanList: [],
       peringatan,
       hpp,
-      sellingPrice: hargaJual(hpp),
+      sellingPrice: hargaJual(hpp, kartu.detail.pricingHargaJual),
     };
   }
 
@@ -722,6 +821,6 @@ export function gerbangHpp(
     alasanList: [],
     peringatan,
     hpp: hasil.hpp,
-    sellingPrice: hargaJual(hasil.hpp),
+    sellingPrice: hargaJual(hasil.hpp, kartu.detail.pricingHargaJual),
   };
 }

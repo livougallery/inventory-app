@@ -173,8 +173,8 @@ const MUTASI = [
   {
     nama: 'fixture kartu contoh kembali ke halaman',
     berkas: HALAMAN,
-    dari: "import { MARGIN_HARGA_JUAL } from './production-fulfillment/hpp';",
-    ke: "import { MARGIN_HARGA_JUAL } from './production-fulfillment/hpp'; // KARTU_PRODUCTION",
+    dari: "import { hitungPricingHargaJual } from './production-fulfillment/hpp';",
+    ke: "import { hitungPricingHargaJual } from './production-fulfillment/hpp'; // KARTU_PRODUCTION",
     harusGagal: ['HppHargaJual.tsx tanpa fixture'],
   },
   {
@@ -193,7 +193,7 @@ const MUTASI = [
       alasanList: [],
       peringatan,
       hpp,
-      sellingPrice: hargaJual(hpp),
+      sellingPrice: hargaJual(hpp, kartu.detail.pricingHargaJual),
     };
   }
 
@@ -204,7 +204,7 @@ const MUTASI = [
       alasanList: [],
       peringatan,
       hpp,
-      sellingPrice: hargaJual(hpp),
+      sellingPrice: hargaJual(hpp, kartu.detail.pricingHargaJual),
     };
   }
 
