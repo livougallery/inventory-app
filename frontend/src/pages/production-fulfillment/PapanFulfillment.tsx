@@ -785,6 +785,17 @@ export default function PapanFulfillment({
           },
         },
       })),
+    ubahPricingHargaJual: (k, pricingHargaJual) =>
+      setKartuUbah((lama) => ({
+        ...lama,
+        [k.id]: {
+          ...k,
+          detail: {
+            ...k.detail,
+            pricingHargaJual,
+          },
+        },
+      })),
     ubahPlanQty: (k, kunci, qty) => {
       // Pencocokan kunci meniru `barisVarian()` di `data-kanban.ts` persis:
       // `${kode}|${ukuran}`, dengan `#n` untuk duplikat ke-n. Menghitung

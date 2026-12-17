@@ -49,6 +49,7 @@ import type {
   Kedatangan,
   KedatanganKartu,
   KembalikanCutting,
+  KomponenPricingPersen,
   PesanDiskusi,
   RingkasanBahan,
   RingkasanCutting,
@@ -285,6 +286,8 @@ export interface AksiStage {
    * dihitung di dalam app, bukan diisi bebas.
    */
   ubahOngkosJahit?: (kartu: KartuPdff, perPcs: number | undefined) => void;
+  /** Ubah persentase komponen pricing harga jual final kartu ini (tahap HPP & Price). */
+  ubahPricingHargaJual?: (kartu: KartuPdff, pricing: KomponenPricingPersen) => void;
 }
 
 /**

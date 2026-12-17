@@ -81,6 +81,14 @@ export interface SpesifikasiAksesori {
   jenis?: string;
 }
 
+export interface KomponenPricingPersen {
+  operasional: number;
+  manpower: number;
+  marketing: number;
+  creative: number;
+  marketplaceFee: number;
+}
+
 export interface DetailKartu {
   designCode: string;
   kategori: string;
@@ -104,6 +112,11 @@ export interface DetailKartu {
    * jahit di sini.
    */
   ongkosJahit?: { perPcs: number };
+  /**
+   * Persentase komponen pricing harga jual final per kartu (dapat diubah di
+   * stage HPP & Price). Opsional — bila belum diatur, memakai bawaan di `hpp.ts`.
+   */
+  pricingHargaJual?: KomponenPricingPersen;
 }
 
 export interface KartuPdff {

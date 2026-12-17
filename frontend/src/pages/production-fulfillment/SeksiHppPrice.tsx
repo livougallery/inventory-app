@@ -1,5 +1,6 @@
 import { useState, type KeyboardEvent } from 'react';
-import { AlertTriangle, ChevronRight } from 'lucide-react';
+import { AlertTriangle, ChevronRight, RotateCcw } from 'lucide-react';
+import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import {
   Table,
@@ -11,18 +12,22 @@ import {
 } from '@/components/ui/table';
 import { rupiah } from '@/lib/format';
 import type { BarisHpp } from '@/pages/HppPratinjau';
-import type { BerkasBukti, KartuPdff, StagePapan } from './data-kanban';
+import type { BerkasBukti, KartuPdff, KomponenPricingPersen, StagePapan } from './data-kanban';
 import { JENIS_BUKTI_HPP } from './data-kanban';
 import { DetailPayment } from './DetailPayment';
 import {
+  DEFAULT_PRICING_PERSEN,
   KATEGORI_CMT,
   MARGIN_HARGA_JUAL,
   barisShipmentUntuk,
   gerbangHpp,
+  hitungPricingHargaJual,
   hppProduksi,
   hppWhiteLabel,
   presisiFix,
   type BarisShipmentRingkas,
+  type HasilPricingHargaJual,
+  type KunciKomponenPricing,
   type SumberPapan,
 } from './hpp';
 import { KotakBukti, type AksiStage } from './PopupKartu';
@@ -120,7 +125,7 @@ export interface SeksiHppPriceProps {
  * karena ada bukti HPP. Object itu sengaja dibuat di sini, per pemanggilan,
  * bukan di `AksiStage`: `AksiStage` lalu tetap punya satu jalur untuk Cutting.
  */
-type AksiBuktiHpp = Pick<AksiStage, 'ubahOngkosJahit'> & {
+type AksiBuktiHpp = Pick<AksiStage, 'ubahOngkosJahit' | 'ubahPricingHargaJual'> & {
   tambahBukti: (kartu: KartuPdff, jenis: string, berkas: File) => void;
   hapusBukti: (kartu: KartuPdff, jenis: string, nama: string) => void;
 };
@@ -145,6 +150,7 @@ export default function SeksiHppPrice({
       : { baris: null, produkAmbigu: null };
 
   const gerbang = gerbangHpp(kartu, sumber, ongkosJahit, shipment ?? undefined);
+  const hasilPricing = hitungPricingHargaJual(gerbang.hpp, kartu.detail.pricingHargaJual);
 
   return (
     <section className="space-y-3">
@@ -168,6 +174,13 @@ export default function SeksiHppPrice({
         />
       )}
 
+      <SeksiPricingHargaJual
+        kartu={kartu}
+        hasil={hasilPricing}
+        ubahPricingHargaJual={aksi?.ubahPricingHargaJual}
+        terkunci={terkunci}
+      />
+
       <div className="grid gap-3 sm:grid-cols-2">
         {JENIS_BUKTI_HPP.map((j) => (
           <KotakBukti
@@ -184,7 +197,11 @@ export default function SeksiHppPrice({
         ))}
       </div>
 
-      <RingkasanHarga hpp={gerbang.hpp} sellingPrice={gerbang.sellingPrice} />
+      <RingkasanHarga
+        hpp={gerbang.hpp}
+        sellingPrice={gerbang.sellingPrice}
+        hasilPricing={hasilPricing}
+      />
     </section>
   );
 }
@@ -499,11 +516,187 @@ function ModeWhiteLabel({
   );
 }
 
+// ===== Pricing Harga Jual Final =====
+
+function formatPersen(n: number): string {
+  return String(presisiFix(n)).replace('.', ',');
+}
+
+function SeksiPricingHargaJual({
+  kartu,
+  hasil,
+  ubahPricingHargaJual,
+  terkunci = false,
+}: {
+  kartu: KartuPdff;
+  hasil: HasilPricingHargaJual;
+  ubahPricingHargaJual?: (kartu: KartuPdff, pricing: KomponenPricingPersen) => void;
+  terkunci?: boolean;
+}) {
+  const [draft, setDraft] = useState<Record<string, string>>({});
+  const bisaEdit = Boolean(ubahPricingHargaJual) && !terkunci;
+
+  const kunciDraft = (id: KunciKomponenPricing) => `${kartu.id}:${id}`;
+  const nilaiInput = (id: KunciKomponenPricing, nilai: number) => {
+    const k = kunciDraft(id);
+    return k in draft ? draft[k] : String(nilai);
+  };
+
+  const ubahSatu = (id: KunciKomponenPricing, mentah: string) => {
+    const k = kunciDraft(id);
+    setDraft((lama) => ({ ...lama, [k]: mentah }));
+    if (!ubahPricingHargaJual) return;
+    const bersih = mentah.trim();
+    if (bersih === '') {
+      ubahPricingHargaJual(kartu, { ...hasil.persen, [id]: 0 });
+      return;
+    }
+    const n = Number(bersih.replace(',', '.'));
+    if (Number.isFinite(n) && n >= 0) {
+      ubahPricingHargaJual(kartu, { ...hasil.persen, [id]: presisiFix(n) });
+    }
+  };
+
+  const bersihkanDraft = (id: KunciKomponenPricing) => {
+    const k = kunciDraft(id);
+    setDraft((lama) => {
+      if (!(k in lama)) return lama;
+      const salinan = { ...lama };
+      delete salinan[k];
+      return salinan;
+    });
+  };
+
+  const bedaDariDefault = hasil.baris.some(
+    (b) => b.persen !== DEFAULT_PRICING_PERSEN[b.id]
+  );
+
+  const resetDefault = () => {
+    if (!ubahPricingHargaJual) return;
+    setDraft((lama) => {
+      const salinan = { ...lama };
+      for (const b of hasil.baris) {
+        delete salinan[kunciDraft(b.id)];
+      }
+      return salinan;
+    });
+    ubahPricingHargaJual(kartu, { ...DEFAULT_PRICING_PERSEN });
+  };
+
+  return (
+    <div className="space-y-3 rounded-lg border p-3">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h4 className="text-sm font-semibold">Pricing Harga Jual Final</h4>
+          <p className="text-xs text-muted-foreground">
+            Persentase tiap komponen dapat disesuaikan; nominal terisi otomatis dari HPP product × persentase.
+          </p>
+        </div>
+        {bisaEdit && bedaDariDefault && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-7 px-2 text-xs text-muted-foreground"
+            onClick={resetDefault}
+          >
+            <RotateCcw className="size-3.5" />
+            Reset default
+          </Button>
+        )}
+      </div>
+
+      <div className="overflow-hidden rounded-lg border">
+        <Table>
+          <TableHeader>
+            <TableRow className="bg-muted/50 hover:bg-muted/50">
+              <TableHead className="text-xs">Komponen</TableHead>
+              <TableHead className="w-36 text-right text-xs">Persentase (%)</TableHead>
+              <TableHead className="w-40 text-right text-xs">Nominal</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            <TableRow className="bg-muted/20 hover:bg-muted/20">
+              <TableCell className="px-3 py-2 font-medium">HPP Product</TableCell>
+              <TableCell className="px-3 py-2 text-right tabular-nums text-muted-foreground">
+                100%
+              </TableCell>
+              <TableCell className="px-3 py-2 text-right font-medium tabular-nums">
+                {hasil.hpp === null ? '—' : rupiah(hasil.hpp)}
+              </TableCell>
+            </TableRow>
+            {hasil.baris.map((b) => (
+              <TableRow key={b.id}>
+                <TableCell className="px-3 py-2">{b.label}</TableCell>
+                <TableCell className="px-3 py-1.5 text-right tabular-nums">
+                  {bisaEdit ? (
+                    <div className="ml-auto flex w-28 items-center justify-end gap-1.5">
+                      <Input
+                        type="number"
+                        min={0}
+                        step="0.5"
+                        inputMode="decimal"
+                        aria-label={`Persentase ${b.label}`}
+                        value={nilaiInput(b.id, b.persen)}
+                        onChange={(e) => ubahSatu(b.id, e.target.value)}
+                        onBlur={() => bersihkanDraft(b.id)}
+                        className="h-8 text-right tabular-nums"
+                      />
+                      <span className="w-3 shrink-0 text-xs text-muted-foreground">%</span>
+                    </div>
+                  ) : (
+                    <span>{formatPersen(b.persen)}%</span>
+                  )}
+                </TableCell>
+                <TableCell className="px-3 py-2 text-right tabular-nums">
+                  {b.nominal === null ? '—' : rupiah(b.nominal)}
+                </TableCell>
+              </TableRow>
+            ))}
+            <TableRow className="border-t-2 font-medium">
+              <TableCell className="px-3 py-2 text-muted-foreground">Total Komponen</TableCell>
+              <TableCell className="px-3 py-2 text-right tabular-nums text-muted-foreground">
+                {formatPersen(hasil.totalPersen)}%
+              </TableCell>
+              <TableCell className="px-3 py-2 text-right tabular-nums">
+                {hasil.totalKomponen === null ? '—' : rupiah(hasil.totalKomponen)}
+              </TableCell>
+            </TableRow>
+            <TableRow className="bg-muted/40 font-semibold hover:bg-muted/40">
+              <TableCell className="px-3 py-2">Harga Jual Final</TableCell>
+              <TableCell className="px-3 py-2 text-right tabular-nums text-muted-foreground">
+                {formatPersen(presisiFix(100 + hasil.totalPersen))}%
+              </TableCell>
+              <TableCell className="px-3 py-2 text-right tabular-nums">
+                {hasil.hargaJualFinal === null ? '—' : rupiah(hasil.hargaJualFinal)}
+              </TableCell>
+            </TableRow>
+          </TableBody>
+        </Table>
+      </div>
+
+      {hasil.hpp === null && (
+        <p className="text-xs text-muted-foreground">
+          Nominal komponen dan harga jual final akan terhitung otomatis setelah HPP per pcs tersedia.
+        </p>
+      )}
+    </div>
+  );
+}
+
 // ===== Hasil: HPP dan harga jual =====
 
-function RingkasanHarga({ hpp, sellingPrice }: { hpp: number | null; sellingPrice: number | null }) {
+function RingkasanHarga({
+  hpp,
+  sellingPrice,
+  hasilPricing,
+}: {
+  hpp: number | null;
+  sellingPrice: number | null;
+  hasilPricing: HasilPricingHargaJual;
+}) {
   return (
-    <div className="grid gap-3 sm:grid-cols-2">
+    <div className="grid gap-3 sm:grid-cols-3">
       <div className="rounded-lg border p-3">
         <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
           HPP per pcs
@@ -522,6 +715,19 @@ function RingkasanHarga({ hpp, sellingPrice }: { hpp: number | null; sellingPric
         {hpp !== null && (
           <div className="mt-0.5 text-xs text-muted-foreground">
             HPP × {String(MARGIN_HARGA_JUAL).replace('.', ',')} (margin global)
+          </div>
+        )}
+      </div>
+      <div className="rounded-lg border border-foreground/25 bg-muted/30 p-3">
+        <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+          Harga jual final
+        </div>
+        <div className="mt-1 text-xl font-semibold tabular-nums">
+          {hasilPricing.hargaJualFinal === null ? '—' : rupiah(hasilPricing.hargaJualFinal)}
+        </div>
+        {hpp !== null && (
+          <div className="mt-0.5 text-xs text-muted-foreground tabular-nums">
+            HPP + {formatPersen(hasilPricing.totalPersen)}% komponen
           </div>
         )}
       </div>
