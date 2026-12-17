@@ -117,6 +117,11 @@ function createApp(options = {}) {
   app.use('/api/currencies', require('./features/currency/backend/routes'));
   app.use('/api/register-produk', require('./features/register-produk/backend/routes'));
   app.use('/api/fulfillment', require('./features/fulfillment/backend/routes'));
+  app.use('/api/master-data', require('./features/master-data/backend/routes'));
+  // Papan PO + berkas bukti + Kunci + snapshot HPP. Selama DDL-nya
+  // (features/live-semua/sql/schema.sql) belum dijalankan pemilik, endpoint
+  // ini menjawab 503 DDL_BELUM_JALAN — bukan data contoh.
+  app.use('/api/live-semua', require('./features/live-semua/backend/routes'));
   app.use('/api', require('./routes/api'));
 
   // Authentication routes (handles login/register/logout)

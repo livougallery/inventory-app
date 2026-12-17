@@ -20,9 +20,10 @@ import {
   totalPcs,
 } from './data-kanban';
 import {
-  barisShipmentUntuk,
   gerbangHpp,
+  hasilHppLiveUntukKartu,
   type BarisShipmentRingkas,
+  type KeadaanHppLive,
   type SumberPapan,
 } from './hpp';
 import type { BuktiHppPrice } from './SeksiHppPrice';
@@ -84,7 +85,15 @@ export interface KonteksBadge {
   buktiTahap: BuktiTahapAkhir;
   kedatangan: KedatanganKartu;
   temuanTertutup: Record<string, string[]>;
-  barisHpp: readonly BarisShipmentRingkas[];
+  /**
+   * Hasil HPP live bersama dari Papan (peta cardId -> hasil mapper).
+   * Badge Production membaca ini — hasil yang sama dengan seksi HPP dan
+   * tombol Lanjut popup. Kosong/memuat/error = badge jujur belum bisa
+   * dinilai, bukan hijau.
+   */
+  hppLive?: KeadaanHppLive;
+  /** @deprecated Shipment contoh tidak lagi dipakai gerbang/badge. */
+  barisHpp?: readonly BarisShipmentRingkas[];
 }
 
 /**
@@ -185,23 +194,35 @@ function badgeStage(
     return { teks: `Bukti ${bukti.terisi}/${bukti.total}${ekor}`, lengkap: false };
   }
   if (stageId === 'hpp-price') {
-    const { baris: shipment, produkAmbigu } =
-      konteks.sumber === 'whitelabel'
-        ? barisShipmentUntuk(kartu, konteks.barisHpp)
-        : { baris: null, produkAmbigu: null };
-    if (produkAmbigu) return { teks: 'Produk ambigu di shipment', lengkap: false };
-    const gerbang = gerbangHpp(
-      kartu,
-      konteks.sumber,
-      kartu.detail.ongkosJahit,
-      shipment ?? undefined
-    );
+    // Production: hasil mapper live yang sama dengan Seksi/tombol Lanjut.
+    // White Label: payment tahap akhir kartu live. Shipment contoh dan
+    // ambiguitas nama produk tidak lagi menahan/membuka badge.
+    if (konteks.sumber === 'production') {
+      if (!konteks.hppLive || konteks.hppLive.status === 'memuat') {
+        return { teks: 'Memuat Register/FIFO…', lengkap: false };
+      }
+      if (konteks.hppLive.status !== 'siap') {
+        return { teks: 'Register/FIFO gagal dimuat', lengkap: false };
+      }
+    }
+    const gerbang =
+      konteks.sumber === 'production'
+        ? gerbangHpp(kartu, konteks.sumber, kartu.detail.ongkosJahit, undefined, {
+            hasilLive: hasilHppLiveUntukKartu(
+              kartu,
+              konteks.hppLive?.perKartu.get(kartu.id),
+            ),
+            keadaanLive: konteks.hppLive,
+          })
+        : gerbangHpp(kartu, konteks.sumber, kartu.detail.ongkosJahit);
     if (!gerbang.bolehLanjut) {
       return {
         teks:
           konteks.sumber === 'production'
-            ? 'Ongkos jahit belum diisi'
-            : 'Data ongkos belum ada',
+            ? kartu.detail.ongkosJahit?.perPcs
+              ? 'HPP belum bisa dihitung'
+              : 'Ongkos jahit belum diisi'
+            : 'Payment belum lengkap',
         lengkap: false,
       };
     }

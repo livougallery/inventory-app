@@ -10,7 +10,8 @@ import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import Kartu from './KartuPo';
 import PopupPo, { type AksiPo } from './PopupPo';
-import type { KartuPo, StagePapan } from './data-po';
+import type { KartuPo, MasterMaterial, StagePapan } from './data-po';
+import type { VendorMaster } from '@/lib/liveSemuaApi';
 import { ringkasDatang, stageKartu, stageSetelah } from './data-po';
 
 // ===== Papan Kanban Material Fulfillment =====
@@ -48,11 +49,17 @@ export default function PapanPo({
   kartu,
   state,
   aksi,
+  masterMaterial,
+  vendorList,
+  galat,
 }: {
   stages: StagePapan[];
   kartu: KartuPo[];
   state: StatePapanPo;
   aksi: AksiPo;
+  masterMaterial?: MasterMaterial[];
+  vendorList?: VendorMaster[];
+  galat?: string | null;
 }) {
   const { pindah, datang, sunting, terbukaId } = state;
 
@@ -163,6 +170,9 @@ export default function PapanPo({
         onstageDatang={datang}
         aksi={aksi}
         onTutup={() => aksi.tutup()}
+        masterMaterial={masterMaterial}
+        vendorList={vendorList}
+        galat={galat}
       />
     </>
   );

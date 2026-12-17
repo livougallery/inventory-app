@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import {
   createFilteredRowModel,
   createPaginatedRowModel,
@@ -22,9 +22,10 @@ import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { rupiah } from '@/lib/format';
-import BannerPratinjau from '@/components/BannerPratinjau';
+import MasterDataState from '@/components/MasterDataState';
 import { FLOW_TRANSAKSI, JENIS_MATERIAL, KATEGORI_MATERIAL, labelDari } from '@/lib/opsi';
-import { barisContoh, type BarisMaterial } from '@/pages/Material';
+import type { BarisMaterial } from '@/lib/masterData';
+import { useMasterData } from '@/lib/useMasterData';
 
 // ===== Prototipe: tabel Material langsung dengan reui Data Grid =====
 //
@@ -52,8 +53,25 @@ const FOTO_BOX = (
   </span>
 );
 
+function renderFoto(url: string | null) {
+  if (!url) return EMPTY_CELL;
+  if (!url.startsWith('/uploads/') && !url.startsWith('http')) return FOTO_BOX;
+  return (
+    <a
+      href={url}
+      target="_blank"
+      rel="noopener noreferrer"
+      aria-label="Buka foto"
+      className="inline-flex h-8 w-8 overflow-hidden rounded border bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      <img src={url} alt="" loading="lazy" className="h-full w-full object-cover" />
+    </a>
+  );
+}
+
 export default function MaterialGrid() {
-  const [data] = useState<BarisMaterial[]>(barisContoh);
+  const { data: masterData, loading, refreshing, error, refresh } = useMasterData({ master: true });
+  const data = useMemo(() => masterData?.material ?? [], [masterData]);
 
   const columns = useMemo<ColumnDef<DataGridFeatures, BarisMaterial, unknown>[]>(
     () => [
@@ -78,7 +96,7 @@ export default function MaterialGrid() {
       {
         accessorKey: 'foto',
         header: 'Foto',
-        cell: ({ row }) => (row.original.foto ? FOTO_BOX : EMPTY_CELL),
+        cell: ({ row }) => renderFoto(row.original.foto),
       },
       { accessorKey: 'variasi', header: 'Variasi' },
       {
@@ -94,11 +112,14 @@ export default function MaterialGrid() {
       {
         accessorKey: 'hargaPerUnit',
         header: 'Price/Unit',
-        cell: ({ row }) => (
-          <span className="whitespace-nowrap tabular-nums">
-            {rupiah(Number(row.original.hargaPerUnit))}
-          </span>
-        ),
+        cell: ({ row }) =>
+          row.original.hargaPerUnit === null ? (
+            EMPTY_CELL
+          ) : (
+            <span className="whitespace-nowrap tabular-nums">
+              {rupiah(row.original.hargaPerUnit)}
+            </span>
+          ),
       },
       { accessorKey: 'supplier', header: 'Supplier' },
       { accessorKey: 'pic', header: 'PIC' },
@@ -115,12 +136,12 @@ export default function MaterialGrid() {
       {
         accessorKey: 'proofOfInvoice',
         header: 'Proof of Invoice',
-        cell: ({ row }) => (row.original.proofOfInvoice ? FOTO_BOX : EMPTY_CELL),
+        cell: ({ row }) => renderFoto(row.original.proofOfInvoice),
       },
       {
         accessorKey: 'mutasiSs',
         header: 'Mutasi SS',
-        cell: ({ row }) => (row.original.mutasiSs ? FOTO_BOX : EMPTY_CELL),
+        cell: ({ row }) => renderFoto(row.original.mutasiSs),
       },
       {
         accessorKey: 'financeValidation',
@@ -149,13 +170,13 @@ export default function MaterialGrid() {
     initialState: { pagination: { pageIndex: 0, pageSize: 10 } },
   });
 
+  // DataGridProvider membungkus SEMUA kontrol, bukan cuma tabelnya:
+  // DataGridColumnVisibility memanggil useDataGrid(), dan hook itu melempar
+  // "must be used within a DataGridProvider" bila dipanggil di luar context.
   return (
-    // DataGridProvider membungkus SEMUA kontrol, bukan cuma tabelnya:
-    // DataGridColumnVisibility memanggil useDataGrid(), dan hook itu melempar
-    // "must be used within a DataGridProvider" bila dipanggil di luar context.
+    <MasterDataState loading={loading} error={error} onRetry={refresh}>
     <DataGridProvider table={table} recordCount={data.length}>
       <div className="space-y-4">
-        <BannerPratinjau modul="Material (Data Grid)" jumlahKolom={columns.length} />
 
         <div className="flex items-center gap-2">
           <Input
@@ -170,6 +191,9 @@ export default function MaterialGrid() {
           />
           <Button variant="outline" size="sm" onClick={() => table.resetSorting()}>
             Reset urutan
+          </Button>
+          <Button variant="outline" size="sm" onClick={refresh} disabled={refreshing}>
+            Refresh
           </Button>
         </div>
 
@@ -215,5 +239,6 @@ export default function MaterialGrid() {
         </DataGridContainer>
       </div>
     </DataGridProvider>
+    </MasterDataState>
   );
 }

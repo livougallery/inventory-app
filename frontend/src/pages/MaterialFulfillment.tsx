@@ -1,18 +1,45 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ListFilter, Search, SlidersHorizontal, TriangleAlert } from 'lucide-react';
 import TabelPratinjau, { type KolomPratinjau } from '@/components/TabelPratinjau';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import { Input } from '@/components/ui/input';
+import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import PapanPo, { type StatePapanPo } from './material-fulfillment/PapanPo';
+import PapanPo from './material-fulfillment/PapanPo';
 import FormPoBaru from './material-fulfillment/FormPoBaru';
 import type { AksiPo } from './material-fulfillment/PopupPo';
-import type { KartuPo, StagePapan } from './material-fulfillment/data-po';
+import type { BarisItem, KartuPo, MasterMaterial, StagePapan } from './material-fulfillment/data-po';
 import type { PesanDiskusi } from './production-fulfillment/data-kanban';
+import { PAPAN_PO, kartuBaru, ringkasDatang, stageKartu } from './material-fulfillment/data-po';
 import {
-  KARTU_PO,
-  PAPAN_PO,
-  kartuBaru,
-  ringkasDatang,
-  stageKartu,
-} from './material-fulfillment/data-po';
+  buatMaterialMaster,
+  cariMasterSama,
+  hapusBerkas,
+  itemTanpaMaster,
+  muatMaterialMaster,
+  muatPoCards,
+  muatVendorMaster,
+  normalisasiMaster,
+  pesanGalat,
+  simpanPoCard,
+  tandaiItemDatang,
+  unggahBerkas,
+  type VendorMaster,
+} from '@/lib/liveSemuaApi';
 
 // ===== Halaman Material Fulfillment: PROGRESS > Material Fulfillment =====
 //
@@ -128,104 +155,193 @@ export default function MaterialFulfillment({
   kartuAwal = [],
 }: {
   /**
-   * Kartu awal hasil form, kalau pemanggil sudah punya.
-   *
-   * Ada supaya halaman bisa di-render dengan kartu baru TANPA browser: seluruh
-   * smoke test repo ini cuma bisa melihat `renderToStaticMarkup`, dan tanpa
-   * seam ini mustahil membuktikan bahwa kartu hasil form benar-benar muncul di
-   * papan — bukan hanya bahwa `gabungKartu()` benar saat dipanggil langsung.
-   *
-   * Itu bukan check sepele. Mutasi 12 (`semua` kembali ke `KARTU_PO` saja) dan
-   * mutasi 13 (papan meneruskan `KARTU_PO`, bukan `semua`) dua-duanya hijau
-   * pada test yang hanya memanggil `gabungKartu` — padahal masing-masing
-   * mengembalikan halaman ke keadaan tepat sebelum tombolnya hidup. Keduanya
-   * baru ketahuan lewat render halaman utuh (28 Sep).
-   *
-   * Kosong di aplikasi: halaman ini tidak punya pemanggil lain.
+   * Seam smoke test: kartu yang dianggap sudah termuat dari server.
+   * Kosong di aplikasi — halaman memuat dari /api/live-semua/po-cards dan
+   * TIDAK PERNAH jatuh ke kartu contoh bila API gagal/DDL belum jalan.
    */
   kartuAwal?: KartuPo[];
 } = {}) {
-  const [state, setState] = useState<StatePapanPo>({
-    pindah: {},
-    datang: {},
-    sunting: {},
-    terbukaId: null,
-  });
-
-  const { pindah, datang, sunting } = state;
-
-  // Kartu hasil form "Pembelian Material". Terpisah dari `KARTU_PO` (konstanta
-  // contoh) dan AWALNYA KOSONG — jadi data contoh utuh, dan yang dibuat user
-  // tinggal di memori sampai halaman dimuat ulang (keputusan owner 28 Sep 2026:
-  // "UI dulu", belum menyentuh database).
-  const [baru, setBaru] = useState<KartuPo[]>(kartuAwal);
+  const [terbukaId, setTerbukaId] = useState<string | null>(null);
+  const [kartuServer, setKartuServer] = useState<KartuPo[] | null>(
+    kartuAwal.length > 0 ? kartuAwal : null
+  );
+  const [memuat, setMemuat] = useState(kartuAwal.length === 0);
+  const [galatMuat, setGalatMuat] = useState<string | null>(null);
+  const [galatAksi, setGalatAksi] = useState<string | null>(null);
+  const [masterMaterial, setMasterMaterial] = useState<MasterMaterial[]>([]);
+  const [vendorList, setVendorList] = useState<VendorMaster[]>([]);
+  const [galatMaster, setGalatMaster] = useState<string | null>(null);
   const [formTerbuka, setFormTerbuka] = useState(false);
+  const [formKey, setFormKey] = useState(0);
+  /**
+   * Versi kartu TERAKHIR DARI SERVER + daftar master terakhir, untuk
+   * handler upload/buat-master di `aksi` (yang tidak dibuat ulang tiap
+   * render). Upload pointer harus berbasis kartu server ini, BUKAN
+   * suntingan lokal popup — kalau tidak, upload diam-diam menyimpan
+   * edit lain yang belum tentu mau disimpan pengguna.
+   */
+  const kartuServerRef = useRef<KartuPo[] | null>(null);
+  const masterRef = useRef<MasterMaterial[]>([]);
+  useEffect(() => {
+    kartuServerRef.current = kartuServer;
+  }, [kartuServer]);
+  useEffect(() => {
+    masterRef.current = masterMaterial;
+  }, [masterMaterial]);
+  /** Buat-master yang sedang jalan per nama+kode — anti double-click. */
+  const buatMasterJalan = useRef(new Map<string, Promise<BarisItem | null>>());
+  /**
+   * Antrean mutasi PO: upload/hapus berkas, centang datang, dan buat
+   * master berjalan SATU-SATU. Paralel menghanguskan token CSRF yang
+   * dirotasi server, dan dua upload pointer bersamaan saling menimpa
+   * (yang kedua berbasis kartu server sebelum pointer pertama masuk).
+   */
+  const antreanMutasi = useRef<Promise<unknown>>(Promise.resolve());
+  const antreMutasi = useCallback(<T,>(kerja: () => Promise<T>): Promise<T> => {
+    const hasil = antreanMutasi.current.then(kerja, kerja);
+    antreanMutasi.current = hasil.catch(() => {});
+    return hasil;
+  }, []);
 
-  // Kartu effektif = bawaan + hasil form + hasil suntingan popup. Dipakai kedua
-  // tab, jadi mengedit harga di popup langsung mengubah angka di tabel juga.
-  //
-  // `gabungKartu` (bukan inline) supaya smoke test bisa memanggil definisi
-  // yang sama. Versi sebelumnya menulis `[...KARTU_PO, ...baru]` langsung di
-  // sini; test yang menulis ulang ungkapan itu akan memeriksa salinannya, bukan
-  // kode yang dipakai kartu — persis jebakan yang sudah pernah kejadian di
-  // `labelStage` (28 Sep).
-  const semua = useMemo(
-    () => gabungKartu(KARTU_PO, baru, sunting),
-    [baru, sunting]
+  const muat = useCallback(async () => {
+    setMemuat(true);
+    setGalatMuat(null);
+    try {
+      setKartuServer(await muatPoCards());
+    } catch (e) {
+      // Jujur: papan kosong + error, bukan kartu contoh yang mengaku PO asli.
+      setKartuServer(null);
+      setGalatMuat(pesanGalat(e));
+    } finally {
+      setMemuat(false);
+    }
+    try {
+      const [material, vendor] = await Promise.all([muatMaterialMaster(), muatVendorMaster()]);
+      setMasterMaterial(material);
+      setVendorList(vendor);
+      setGalatMaster(null);
+    } catch (e) {
+      setGalatMaster(`Gagal memuat master vendor/material: ${pesanGalat(e)}`);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (kartuAwal.length === 0) void muat();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Cari + filter PAPAN (permintaan pemilik 2026-12-01: samakan papan ini
+  // dengan papan Production Fulfillment): teks cari, vendor, dan kategori.
+  const [cari, setCari] = useState('');
+  const [vendorFilter, setVendorFilter] = useState<string[]>([]);
+  const [kategoriFilter, setKategoriFilter] = useState<string[]>([]);
+  const jumlahFilterAktif = vendorFilter.length + kategoriFilter.length;
+  const filterAktif = cari.trim() !== '' || jumlahFilterAktif > 0;
+  const alihFilter = (daftar: string[], nilai: string) =>
+    daftar.includes(nilai) ? daftar.filter((v) => v !== nilai) : [...daftar, nilai];
+
+  const semua = useMemo(() => kartuServer ?? [], [kartuServer]);
+
+  const gantiKartu = useCallback((dariServer: KartuPo) => {
+    setKartuServer((lama) => {
+      const daftar = lama ?? [];
+      return daftar.some((k) => k.id === dariServer.id)
+        ? daftar.map((k) => (k.id === dariServer.id ? dariServer : k))
+        : [...daftar, dariServer];
+    });
+  }, []);
+
+  /**
+   * Simpan kartu ke server lalu ganti state dengan balasan server.
+   * Melempar bila gagal — pemanggil menampilkan error dan state lama
+   * dipertahankan, tidak ada yang mengaku tersimpan.
+   */
+  const simpanKeServer = useCallback(
+    async (kartu: KartuPo): Promise<KartuPo> => {
+      const tanpaMaster = itemTanpaMaster(kartu.items);
+      if (tanpaMaster.length > 0) {
+        throw new Error(
+          `Material belum nyambung master: ${tanpaMaster.map((b) => b.nama).join(', ')}. Pilih dari saran atau buat master baru di barisnya.`
+        );
+      }
+      const dariServer = await simpanPoCard(kartu);
+      gantiKartu(dariServer);
+      return dariServer;
+    },
+    [gantiKartu]
+  );
+
+  const cobaSimpan = useCallback(
+    async (kartu: KartuPo, tutupPopup = false): Promise<boolean> => {
+      try {
+        await simpanKeServer(kartu);
+        setGalatAksi(null);
+        if (tutupPopup) setTerbukaId(null);
+        return true;
+      } catch (e) {
+        setGalatAksi(`Gagal menyimpan PO: ${pesanGalat(e)}`);
+        return false;
+      }
+    },
+    [simpanKeServer]
   );
 
   const aksi: AksiPo = useMemo(
     () => ({
-      buka: (kartuId) => setState((lama) => ({ ...lama, terbukaId: kartuId })),
-      tutup: () => setState((lama) => ({ ...lama, terbukaId: null })),
-      // Tombol "Pembelian Material" di kolom Proposed. Dulu ini stub kosong
-      // karena `semua` tidak punya tempat untuk kartu baru (lihat catatan di
-      // atas) — sekarang formnya sudah ada.
-      buat: () => setFormTerbuka(true),
-      tandaiDatang: (kartuId, kunci, sudah) =>
-        setState((lama) => {
-          const sekarang = new Set(lama.datang[kartuId] ?? []);
-          if (sudah) sekarang.add(kunci);
-          else sekarang.delete(kunci);
-          return { ...lama, datang: { ...lama.datang, [kartuId]: [...sekarang] } };
-        }),
-      lanjutStage: (k) =>
-        setState((lama) => {
-          const sekarang = stageKartu(k.id, semua, lama.pindah, PAPAN_PO);
-          const i = PAPAN_PO.findIndex((s) => s.id === sekarang);
-          const tujuan = PAPAN_PO[i + 1];
-          if (!tujuan) return lama;
-          // Jejak di diskusi, pola yang sama dengan Production: pindah stage
-          // meninggalkan breaker ("Pindah ke Approved."), jadi percakapan
-          // kartu mencatat kapan ia bergerak. Ditulis bersama perpindahan —
-          // dua pembaruan berurutan atas kartu yang sama akan saling menimpa
-          // diskusinya.
-          const entri = breakerPindah(`Pindah ke ${tujuan.label}.`);
-          return {
-            ...lama,
-            pindah: { ...lama.pindah, [k.id]: tujuan.id },
-            terbukaId: null,
-            sunting: {
-              ...lama.sunting,
-              [k.id]: { ...k, diskusi: [...(k.diskusi ?? []), entri] },
-            },
-          };
-        }),
-      selesaikan: (k) =>
-        setState((lama) => {
-          const entri = breakerPindah('Pindah ke Completed.');
-          return {
-            ...lama,
-            pindah: { ...lama.pindah, [k.id]: 'selesai' },
-            terbukaId: null,
-            sunting: {
-              ...lama.sunting,
-              [k.id]: { ...k, diskusi: [...(k.diskusi ?? []), entri] },
-            },
-          };
-        }),
-      simpan: (k) =>
-        setState((lama) => ({ ...lama, sunting: { ...lama.sunting, [k.id]: k } })),
+      buka: (kartuId) => {
+        setGalatAksi(null);
+        setTerbukaId(kartuId);
+      },
+      tutup: () => setTerbukaId(null),
+      buat: () => {
+        setGalatAksi(null);
+        setFormTerbuka(true);
+      },
+      tandaiDatang: (k, item) => antreMutasi(async () => {
+        // Simpan edit popup DULU (PUT), baru arrive item versi tersimpan.
+        // Arrive membaca qty/material dari baris server; menandai datang
+        // dari suntingan yang belum tersimpan membuat batch FIFO lahir
+        // dari angka lama. PUT gagal = arrive TIDAK dijalankan.
+        let tersimpan: KartuPo;
+        try {
+          tersimpan = await simpanKeServer(k);
+        } catch (e) {
+          setGalatAksi(
+            `Gagal menyimpan PO sebelum menandai datang: ${pesanGalat(e)} — item belum ditandai datang.`
+          );
+          return false;
+        }
+        const itemTersimpan =
+          tersimpan.items.find((x) => x.id && x.id === item.id) ??
+          tersimpan.items[k.items.findIndex((x) => x.key === item.key)];
+        if (!itemTersimpan) {
+          setGalatAksi('Item tidak ditemukan di PO tersimpan — muat ulang papan lalu coba lagi.');
+          return false;
+        }
+        try {
+          gantiKartu(await tandaiItemDatang(tersimpan, itemTersimpan));
+          setGalatAksi(null);
+          return true;
+        } catch (e) {
+          setGalatAksi(`Gagal menandai datang: ${pesanGalat(e)}`);
+          return false;
+        }
+      }),
+      lanjutStage: (k) => {
+        const i = PAPAN_PO.findIndex((s) => s.id === k.stage);
+        const tujuan = PAPAN_PO[i + 1];
+        if (!tujuan) return false;
+        const entri = breakerPindah(`Pindah ke ${tujuan.label}.`);
+        return cobaSimpan(
+          { ...k, stage: tujuan.id, diskusi: [...(k.diskusi ?? []), entri] },
+          true
+        );
+      },
+      selesaikan: (k) => {
+        const entri = breakerPindah('Pindah ke Completed.');
+        return cobaSimpan({ ...k, stage: 'selesai', diskusi: [...(k.diskusi ?? []), entri] }, true);
+      },
+      simpan: (k) => cobaSimpan(k),
       kirimDiskusi: (k, teks) => {
         const { tanggal, jam } = capWaktu();
         const entri: PesanDiskusi = {
@@ -236,25 +352,219 @@ export default function MaterialFulfillment({
           waktu: jam,
           tanggal,
         };
-        setState((lama) => ({
-          ...lama,
-          sunting: {
-            ...lama.sunting,
-            [k.id]: { ...k, diskusi: [...(k.diskusi ?? []), entri] },
-          },
-        }));
+        return cobaSimpan({ ...k, diskusi: [...(k.diskusi ?? []), entri] });
+      },
+      // Upload/hapus dokumen & foto item HANYA menggerakkan pointer
+      // berkas: PUT-nya berbasis kartu server terakhir + pointer baru,
+      // BUKAN suntingan lokal popup (`k` di sini bisa membawa edit yang
+      // belum disimpan). Edit lokal tetap belum tersimpan dan Batal di
+      // popup tetap membatalkannya; yang persisten hanya berkasnya.
+      // Kartu yang belum ada di server tidak bisa jadi owner berkas —
+      // hint simpan dulu, bukan upload yang pasti ditolak.
+      unggahDokumen: (k, jenis, berkas) => antreMutasi(async () => {
+        const dasar = kartuServerRef.current?.find((x) => x.id === k.id);
+        if (!dasar) {
+          setGalatAksi('PO belum tersimpan di server — simpan PO dulu sebelum mengunggah dokumen.');
+          return null;
+        }
+        const lamaId = jenis === 'fotoNota' ? dasar.fotoNotaFileId : dasar.buktiBayarFileId;
+        try {
+          const meta = await unggahBerkas({
+            ownerType: 'po',
+            ownerId: dasar.id,
+            store: 'po',
+            jenis,
+            file: berkas,
+          });
+          try {
+            const dariServer = await simpanKeServer(
+              jenis === 'fotoNota'
+                ? { ...dasar, fotoNota: meta.url, fotoNotaFileId: meta.id }
+                : { ...dasar, buktiBayar: meta.url, buktiBayarFileId: meta.id }
+            );
+            setGalatAksi(null);
+            if (lamaId && lamaId !== meta.id) {
+              // Berkas lama dibuang SETELAH kartu menunjuk yang baru.
+              await hapusBerkas(lamaId).catch(() => {
+                setGalatAksi('Dokumen baru tersimpan, berkas lama gagal dihapus dari server.');
+              });
+            }
+            return dariServer;
+          } catch (e) {
+            await hapusBerkas(meta.id).catch(() => {});
+            throw e;
+          }
+        } catch (e) {
+          setGalatAksi(`Gagal mengunggah dokumen: ${pesanGalat(e)}`);
+          return null;
+        }
+      }),
+      hapusDokumen: (k, jenis) => antreMutasi(async () => {
+        const dasar = kartuServerRef.current?.find((x) => x.id === k.id);
+        if (!dasar) {
+          setGalatAksi('PO belum tersimpan di server — tidak ada dokumen persisten untuk dihapus.');
+          return null;
+        }
+        const lamaId = jenis === 'fotoNota' ? dasar.fotoNotaFileId : dasar.buktiBayarFileId;
+        try {
+          const dariServer = await simpanKeServer(
+            jenis === 'fotoNota'
+              ? { ...dasar, fotoNota: null, fotoNotaFileId: null }
+              : { ...dasar, buktiBayar: null, buktiBayarFileId: null }
+          );
+          setGalatAksi(null);
+          if (lamaId) {
+            await hapusBerkas(lamaId).catch(() => {
+              setGalatAksi('Dokumen terlepas dari PO, berkasnya gagal dihapus dari server.');
+            });
+          }
+          return dariServer;
+        } catch (e) {
+          setGalatAksi(`Gagal menghapus dokumen: ${pesanGalat(e)}`);
+          return null;
+        }
+      }),
+      unggahFotoItem: (k, item, berkas) => antreMutasi(async () => {
+        const dasar = kartuServerRef.current?.find((x) => x.id === k.id);
+        const itemDasar = dasar?.items.find((x) => x.id && x.id === item.id);
+        if (!dasar || !itemDasar) {
+          setGalatAksi(
+            'Item belum tersimpan di server — simpan PO dulu sebelum mengunggah foto item.'
+          );
+          return null;
+        }
+        const lamaId = itemDasar.fotoFileId;
+        try {
+          const meta = await unggahBerkas({
+            ownerType: 'po',
+            ownerId: dasar.id,
+            store: 'po',
+            jenis: 'itemFoto',
+            file: berkas,
+          });
+          try {
+            const dariServer = await simpanKeServer({
+              ...dasar,
+              items: dasar.items.map((x) =>
+                x.id === itemDasar.id ? { ...x, foto: meta.url, fotoFileId: meta.id } : x
+              ),
+            });
+            setGalatAksi(null);
+            if (lamaId && lamaId !== meta.id) {
+              await hapusBerkas(lamaId).catch(() => {
+                setGalatAksi('Foto baru tersimpan, berkas lama gagal dihapus dari server.');
+              });
+            }
+            return dariServer.items.find((x) => x.id && x.id === itemDasar.id) ?? null;
+          } catch (e) {
+            await hapusBerkas(meta.id).catch(() => {});
+            throw e;
+          }
+        } catch (e) {
+          setGalatAksi(`Gagal mengunggah foto item: ${pesanGalat(e)}`);
+          return null;
+        }
+      }),
+      hapusFotoItem: (k, item) => antreMutasi(async () => {
+        const dasar = kartuServerRef.current?.find((x) => x.id === k.id);
+        const itemDasar = dasar?.items.find((x) => x.id && x.id === item.id);
+        if (!dasar || !itemDasar) {
+          setGalatAksi('Item belum tersimpan di server — tidak ada foto persisten untuk dihapus.');
+          return null;
+        }
+        try {
+          const dariServer = await simpanKeServer({
+            ...dasar,
+            items: dasar.items.map((x) =>
+              x.id === itemDasar.id ? { ...x, foto: null, fotoFileId: null } : x
+            ),
+          });
+          setGalatAksi(null);
+          if (itemDasar.fotoFileId) {
+            await hapusBerkas(itemDasar.fotoFileId).catch(() => {
+              setGalatAksi('Foto terlepas dari item, berkasnya gagal dihapus dari server.');
+            });
+          }
+          return dariServer.items.find((x) => x.id && x.id === itemDasar.id) ?? null;
+        } catch (e) {
+          setGalatAksi(`Gagal menghapus foto item: ${pesanGalat(e)}`);
+          return null;
+        }
+      }),
+      buatMaster: (item: BarisItem, kategori: string, jenis?: string) => {
+        // Anti double-click + dedupe: klik kedua untuk nama+kode yang
+        // sama menunggu hasil klik pertama, dan master yang sudah ada
+        // (nama atau kode sama di kategori ini) dipakai ulang — tidak
+        // pernah ada POST kedua yang melahirkan master kembar.
+        const kunciJalan = `${kategori}|${normalisasiMaster(item.nama)}|${normalisasiMaster(item.kode)}`;
+        const sedangJalan = buatMasterJalan.current.get(kunciJalan);
+        if (sedangJalan) return sedangJalan;
+        const jalan = antreMutasi(async (): Promise<BarisItem | null> => {
+          try {
+            const sudahAda = cariMasterSama(masterRef.current, {
+              nama: item.nama,
+              kode: item.kode,
+              kategori,
+            });
+            const master =
+              sudahAda ??
+              (await buatMaterialMaster({
+                nama: item.nama,
+                tipe: kategori,
+                jenis,
+                varian: item.varian,
+                satuan: item.satuan,
+                kode: item.kode,
+              }));
+            if (!sudahAda) {
+              masterRef.current = [
+                ...masterRef.current.filter((m) => m.id !== master.id),
+                master,
+              ];
+              setMasterMaterial(masterRef.current);
+            }
+            setGalatAksi(null);
+            const varianCocok = master.variants?.find(
+              (v) => normalisasiMaster(v.nama_varian) === normalisasiMaster(item.varian)
+            );
+            return {
+              ...item,
+              materialId: master.id,
+              materialVariantId: varianCocok?.id ?? null,
+              kode: master.kode_bahan || item.kode,
+              nama: master.nama,
+              // Varian + satuan yang diketik di baris dipertahankan;
+              // master baru sudah menerimanya lewat payload di atas.
+              varian: item.varian,
+              satuan: item.satuan?.trim() || master.satuan,
+              foto: item.foto ?? (master.foto_path || null),
+            };
+          } catch (e) {
+            setGalatAksi(`Gagal membuat master material: ${pesanGalat(e)}`);
+            return null;
+          } finally {
+            buatMasterJalan.current.delete(kunciJalan);
+          }
+        });
+        buatMasterJalan.current.set(kunciJalan, jalan);
+        return jalan;
       },
     }),
-    [semua]
+    [antreMutasi, cobaSimpan, gantiKartu, simpanKeServer]
+  );
+
+  const state = useMemo(
+    () => ({ pindah: {}, datang: {}, sunting: {}, terbukaId }),
+    [terbukaId]
   );
 
   const baris = useMemo<BarisPo[]>(
     () =>
       semua.map((k) => {
-        const ringkas = ringkasDatang(k.id, k.items, datang);
+        const ringkas = ringkasDatang(k.id, k.items, {});
         return {
           ...k,
-          stage_label: labelStage(k.id, semua, pindah, PAPAN_PO),
+          stage_label: labelStage(k.id, semua, {}, PAPAN_PO),
           material: k.items
             .filter((b) => b.nama.trim() !== '')
             .map((b) => (b.varian ? `${b.nama} ${b.varian}` : b.nama))
@@ -264,11 +574,47 @@ export default function MaterialFulfillment({
           total_po: k.items.reduce((s, b) => s + b.qty * b.harga, 0),
         };
       }),
-    [semua, pindah, datang]
+    [semua]
   );
 
-  const kategoriLabel = (r: BarisPo) =>
-    r.kategori === 'kain' ? 'Kain' : r.kategori === 'cmt_cost' ? 'Product Fulfillment' : 'Aksesoris';
+  // SATU definisi label kategori: dipakai kolom tabel, filter papan, dan
+  // pilihan filter — jangan ditulis ulang per tempat (pelajaran labelStage:
+  // salinan kedua yang diperiksa test akan hijau walau aslinya berubah).
+  const labelKategori = (kategori: KartuPo['kategori']) =>
+    kategori === 'kain' ? 'Kain' : kategori === 'cmt_cost' ? 'Product Fulfillment' : 'Aksesoris';
+
+  const kategoriLabel = (r: BarisPo) => labelKategori(r.kategori);
+
+  /** Pilihan filter kategori — labelnya dipakai langsung sebagai nilai filter. */
+  const PILIHAN_KATEGORI = ['Kain', 'Aksesoris', 'Product Fulfillment'];
+
+  const daftarVendor = useMemo(
+    () => [...new Set(semua.map((k) => k.vendor).filter((v) => v.trim() !== ''))].sort((a, b) => a.localeCompare(b, 'id')),
+    [semua]
+  );
+
+  // Kartu yang tampil di papan setelah cari/filter. Diturunkan dari `semua`,
+  // jadi kartu hasil form ikut tersaring dengan aturan yang sama — bukan
+  // daftar terpisah. Popup membaca kartu dari daftar ini juga; itu aman
+  // karena toolbar tidak bisa disentuh selagi popup terbuka (modal).
+  const tersaring = useMemo(() => {
+    const kataKunci = cari.trim().toLowerCase();
+    return semua.filter((k) => {
+      if (vendorFilter.length > 0 && !vendorFilter.includes(k.vendor)) return false;
+      if (kategoriFilter.length > 0 && !kategoriFilter.includes(labelKategori(k.kategori)))
+        return false;
+      if (kataKunci === '') return true;
+      const teks = [
+        k.noPo,
+        k.vendor,
+        ...k.workcodes,
+        ...k.items.map((b) => (b.varian ? `${b.nama} ${b.varian}` : b.nama)),
+      ]
+        .join(' ')
+        .toLowerCase();
+      return teks.includes(kataKunci);
+    });
+  }, [semua, cari, vendorFilter, kategoriFilter]);
 
   const columns = useMemo<KolomPratinjau<BarisPo>[]>(
     () => [
@@ -331,37 +677,187 @@ export default function MaterialFulfillment({
 
   return (
     <div className="space-y-4">
-      {/* Banner "belum terhubung ke database" DIHAPUS dari papan ini
-          (fany 2026-11-10): deskripsi panjang bikin tampilan tidak bersih.
-          Komponen BannerPratinjau-nya sendiri tetap ada untuk halaman lain. */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">Material Fulfillment</h1>
-          <p className="text-sm text-muted-foreground">
-            Pembelian material per vendor — satu kartu untuk satu PO
-          </p>
+      {/* Blok judul halaman DIHAPUS (permintaan pemilik 2026-12-01: samakan
+          halaman ini dengan Production Fulfillment). Di sana tidak ada
+          judul besar + subjudul — halaman mulai dari tab bergaya garis,
+          lalu toolbar papan. Hitungan tahap/PO pindah ke ujung kanan
+          toolbar, tempatnya di Production juga di sana. (Banner pratinjau
+          sudah lebih dulu dihapus dari halaman ini, 2026-11-10.) */}
+      {galatMuat && (
+        <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">
+          <TriangleAlert className="size-4 shrink-0" />
+          <span className="flex-1">Gagal memuat PO dari database: {galatMuat}</span>
+          <Button type="button" variant="outline" size="sm" onClick={() => void muat()}>
+            Coba lagi
+          </Button>
         </div>
-        <p className="text-xs text-muted-foreground">
-          {PAPAN_PO.length} tahap • {semua.length} PO
-          {/* Angka ini bukan lagi "contoh" begitu ada kartu dari form. dulu
-              jumlah selalu konstan; sekarang tidak, dan memanggilnya "contoh"
-              setelah form dipakai akan berbohong. */}
-          {baru.length > 0 && ` (${baru.length} dari form)`}
+      )}
+      {galatMaster && (
+        <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">
+          <TriangleAlert className="size-4 shrink-0" />
+          <span className="flex-1">{galatMaster}</span>
+          <Button type="button" variant="outline" size="sm" onClick={() => void muat()}>
+            Coba lagi
+          </Button>
+        </div>
+      )}
+      {galatAksi && !terbukaId && !formTerbuka && (
+        <p role="alert" className="rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">
+          {galatAksi}
         </p>
-      </div>
-
+      )}
+      {memuat && (
+        <div aria-busy="true" aria-label="Memuat PO" className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+          {PAPAN_PO.map((stage) => (
+            <div key={stage.id} className="space-y-2 rounded-xl border bg-muted/40 p-2">
+              <Skeleton className="h-4 w-20" />
+              <Skeleton className="h-24 w-full" />
+              <Skeleton className="h-24 w-full" />
+            </div>
+          ))}
+        </div>
+      )}
+      {!memuat && !galatMuat && kartuServer !== null && semua.length === 0 && (
+        <div className="rounded-lg border border-dashed px-4 py-6 text-center text-sm text-muted-foreground">
+          Belum ada PO di database. Buat PO pertama lewat tombol Pembelian Material di kolom Proposed.
+        </div>
+      )}
       <Tabs defaultValue="papan">
-        <TabsList>
+        <TabsList variant="line">
           <TabsTrigger value="papan">Papan</TabsTrigger>
           <TabsTrigger value="daftar">Daftar PO</TabsTrigger>
         </TabsList>
 
-        <TabsContent value="papan" className="mt-4">
-          {/* `semua`, bukan `KARTU_PO` — papan harus menampilkan kartu hasil
-              form. (Dulu `KARTU_PO` diteruskan langsung di sini, jadi
-              meskipun `semua` sudah punya kartu baru, papan tetap tidak akan
-              menampilkannya. Dua tempat, satu sumber.) */}
-          <PapanPo stages={PAPAN_PO} kartu={semua} state={state} aksi={aksi} />
+        <TabsContent value="papan" className="mt-4 space-y-4">
+          {/* Toolbar cari + filter — pola yang sama dengan papan Production
+              Fulfillment (dan halaman Register): kotak cari + SATU tombol
+              Filter berisi submenu per dimensi (vendor, kategori), badge
+              jumlah filter aktif, dan hitungan di ujung kanan yang menjadi
+              hitungan HASIL saat cari/filter aktif. Angka totalnya bukan
+              "contoh": begitu ada kartu dari form, jumlahnya ikut berubah,
+              makanya ada keterangan "(n dari form)". */}
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="relative w-full max-w-xs sm:w-auto">
+              <Search
+                aria-hidden
+                className="pointer-events-none absolute top-1/2 left-2.5 h-4 w-4 -translate-y-1/2 text-muted-foreground"
+              />
+              <Input
+                value={cari}
+                onChange={(e) => setCari(e.target.value)}
+                placeholder="Cari no. PO, vendor, material, atau workcode"
+                aria-label="Cari PO"
+                className="pl-8"
+              />
+            </div>
+
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                render={
+                  <Button variant="outline" size="sm" className="gap-2">
+                    <ListFilter className="h-4 w-4" />
+                    Filter
+                    {jumlahFilterAktif > 0 && (
+                      <Badge className="ml-0.5 h-5 min-w-5 px-1 tabular-nums">
+                        {jumlahFilterAktif}
+                      </Badge>
+                    )}
+                  </Button>
+                }
+              />
+              <DropdownMenuContent align="start" className="w-52">
+                <DropdownMenuGroup>
+                  <DropdownMenuLabel className="text-xs text-muted-foreground">
+                    Saring papan
+                  </DropdownMenuLabel>
+                </DropdownMenuGroup>
+                <DropdownMenuSub>
+                  <DropdownMenuSubTrigger>
+                    Vendor
+                    {vendorFilter.length > 0 && (
+                      <span className="ml-auto text-xs text-muted-foreground tabular-nums">
+                        {vendorFilter.length}
+                      </span>
+                    )}
+                  </DropdownMenuSubTrigger>
+                  <DropdownMenuSubContent>
+                    {daftarVendor.length === 0 ? (
+                      <DropdownMenuItem disabled>Tidak ada pilihan</DropdownMenuItem>
+                    ) : (
+                      daftarVendor.map((v) => (
+                        <DropdownMenuCheckboxItem
+                          key={v}
+                          checked={vendorFilter.includes(v)}
+                          onCheckedChange={() => setVendorFilter(alihFilter(vendorFilter, v))}
+                        >
+                          {v}
+                        </DropdownMenuCheckboxItem>
+                      ))
+                    )}
+                  </DropdownMenuSubContent>
+                </DropdownMenuSub>
+                <DropdownMenuSub>
+                  <DropdownMenuSubTrigger>
+                    Kategori
+                    {kategoriFilter.length > 0 && (
+                      <span className="ml-auto text-xs text-muted-foreground tabular-nums">
+                        {kategoriFilter.length}
+                      </span>
+                    )}
+                  </DropdownMenuSubTrigger>
+                  <DropdownMenuSubContent>
+                    {PILIHAN_KATEGORI.map((k) => (
+                      <DropdownMenuCheckboxItem
+                        key={k}
+                        checked={kategoriFilter.includes(k)}
+                        onCheckedChange={() => setKategoriFilter(alihFilter(kategoriFilter, k))}
+                      >
+                        {k}
+                      </DropdownMenuCheckboxItem>
+                    ))}
+                  </DropdownMenuSubContent>
+                </DropdownMenuSub>
+                {jumlahFilterAktif > 0 && (
+                  <>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuGroup>
+                      <DropdownMenuItem
+                        onClick={() => {
+                          setVendorFilter([]);
+                          setKategoriFilter([]);
+                        }}
+                        className="justify-center font-medium"
+                      >
+                        <SlidersHorizontal className="h-4 w-4" />
+                        Bersihkan semua filter
+                      </DropdownMenuItem>
+                    </DropdownMenuGroup>
+                  </>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
+
+            <p className="ml-auto text-xs text-muted-foreground tabular-nums">
+              {filterAktif
+                ? `Menampilkan ${tersaring.length} dari ${semua.length} PO`
+                : `${PAPAN_PO.length} tahap • ${semua.length} PO`}
+            </p>
+          </div>
+
+          {/* `tersaring` (turunan `semua`), bukan `KARTU_PO` — papan harus
+              menampilkan kartu hasil form. (Dulu `KARTU_PO` diteruskan
+              langsung di sini, jadi meskipun `semua` sudah punya kartu baru,
+              papan tetap tidak akan menampilkannya. Dua tempat, satu
+              sumber.) */}
+          <PapanPo
+            stages={PAPAN_PO}
+            kartu={tersaring}
+            state={state}
+            aksi={aksi}
+            masterMaterial={masterMaterial}
+            vendorList={vendorList}
+            galat={galatAksi}
+          />
         </TabsContent>
 
         <TabsContent value="daftar" className="mt-4">
@@ -379,16 +875,23 @@ export default function MaterialFulfillment({
       </Tabs>
 
       <FormPoBaru
+        key={formKey}
         terbuka={formTerbuka}
-        sudahAda={baru.length > 0}
         onTutup={() => setFormTerbuka(false)}
-        onSimpan={(data) => {
-          // Id dari penghitung modul-level, bukan acak: `Date.now()` bisa
-          // kembar kalau dua PO dibuat dalam milidetik yang sama, dan id kembar
-          // membuat dua kartu berbagi satu state `pindah`/`datang` — satu
-          // centang material untuk keduanya.
-          setBaru((lama) => [...lama, kartuBaru(`po-baru-${lama.length + 1}`, data)]);
-          setFormTerbuka(false);
+        masterMaterial={masterMaterial}
+        vendorList={vendorList}
+        galat={galatAksi ?? galatMaster}
+        onBuatMaster={aksi.buatMaster}
+        onSimpan={async (data) => {
+          // Id dibuat klien (PUT = buat/ubah). Acak+cap waktu supaya PO
+          // berkali-kali tidak pernah bentrok id.
+          const id = `po-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+          const berhasil = await cobaSimpan(kartuBaru(id, data));
+          if (berhasil) {
+            setFormTerbuka(false);
+            setFormKey((k) => k + 1);
+          }
+          return berhasil;
         }}
       />
     </div>

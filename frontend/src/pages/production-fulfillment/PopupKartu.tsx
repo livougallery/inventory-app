@@ -68,6 +68,7 @@ import {
   barisPenerimaan,
   barisVarian,
   bahanKartu,
+  idKedatanganBaru,
   jenisBuktiTahap,
   jumlahVarian,
   masukStokKedatangan,
@@ -96,10 +97,11 @@ import {
 } from '@/components/reui/stepper';
 import { cn } from '@/lib/utils';
 import { rupiah } from '@/lib/format';
-import type { BarisShipmentRingkas, SumberPapan } from './hpp';
-import { barisShipmentUntuk, gerbangHpp } from './hpp';
+import type { BarisShipmentRingkas, KeadaanHppLive, SumberPapan } from './hpp';
+import { gerbangHpp, hasilHppLiveUntukKartu } from './hpp';
 import type { BarisTerima } from './temuan';
 import { DetailPayment, type JenisDetailPayment } from './DetailPayment';
+import { jalankanBerurutan } from '@/lib/liveSemuaApi';
 
 // ===== Popup detail kartu =====
 //
@@ -137,6 +139,8 @@ export type RenderSeksiHpp = (props: {
   terkunci: boolean;
   tujuan?: StagePapan;
   aksi?: AksiStage;
+  /** Hasil HPP live bersama dari Papan — sama dengan gerbang tombol Lanjut. */
+  hppLive?: KeadaanHppLive;
 }) => React.ReactNode;
 
 export interface AksiStage {
@@ -161,7 +165,7 @@ export interface AksiStage {
    * dikunci dulu baru tombolnya kebuka. `false` berarti centangnya dilepas,
    * dan kuncinya dihapus dari store (bukan diisi `false`).
    */
-  ubahKunciBahan: (kartu: KartuPdff, kunci: string, terkunci: boolean) => void;
+  ubahKunciBahan: (kartu: KartuPdff, kunci: string, terkunci: boolean) => Promise<void> | void;
   /**
    * Tambah satu berkas bukti cutting (tahap Cutting).
    *
@@ -169,9 +173,9 @@ export interface AksiStage {
    * terjadi di satu tempat saja, di dalam `setState`, supaya URL-nya ikut
    * tercatat di state dan bisa di-revoke saat berkasnya dihapus.
    */
-  tambahBukti: (kartu: KartuPdff, jenis: string, berkas: File) => void;
+  tambahBukti: (kartu: KartuPdff, jenis: string, berkas: File, kedatanganId?: string) => Promise<void> | void;
   /** Buang satu berkas bukti cutting. */
-  hapusBukti: (kartu: KartuPdff, jenis: string, nama: string) => void;
+  hapusBukti: (kartu: KartuPdff, jenis: string, nama: string) => Promise<void> | void;
   /**
    * Tambah satu berkas bukti kalkulasi HPP (tahap HPP & Price).
    *
@@ -184,9 +188,9 @@ export interface AksiStage {
    * hitung" bukan alasan yang cukup untuk menggabungkan dua store yang punya
    * syarat dan masa hidup berbeda.
    */
-  tambahBuktiHpp: (kartu: KartuPdff, jenis: string, berkas: File) => void;
+  tambahBuktiHpp: (kartu: KartuPdff, jenis: string, berkas: File, kedatanganId?: string) => Promise<void> | void;
   /** Buang satu berkas bukti kalkulasi HPP. */
-  hapusBuktiHpp: (kartu: KartuPdff, jenis: string, nama: string) => void;
+  hapusBuktiHpp: (kartu: KartuPdff, jenis: string, nama: string) => Promise<void> | void;
   /**
    * Kembalikan kartu yang datanya sudah terkunci ke stage Cutting (Q11).
    *
@@ -218,9 +222,9 @@ export interface AksiStage {
    * kalau semuanya menumpuk di satu store, berkas Invoice Logistic akan
    * terhitung sebagai bukti Upload — tanpa error apa pun.
    */
-  tambahBuktiTahap: (kartu: KartuPdff, jenis: string, berkas: File) => void;
+  tambahBuktiTahap: (kartu: KartuPdff, jenis: string, berkas: File, kedatanganId?: string) => Promise<void> | void;
   /** Buang satu berkas bukti tahap akhir. */
-  hapusBuktiTahap: (kartu: KartuPdff, jenis: string, nama: string) => void;
+  hapusBuktiTahap: (kartu: KartuPdff, jenis: string, nama: string) => Promise<void> | void;
   /**
    * Tambah satu berkas bukti penerimaan (stage Receive).
    *
@@ -230,9 +234,9 @@ export interface AksiStage {
    * sana akan muncul sebagai "bukti" di tahap yang tidak pernah
    * mengunggahnya — tanpa satu pun pemeriksaan yang gagal.
    */
-  tambahBuktiReceive: (kartu: KartuPdff, jenis: string, berkas: File) => void;
+  tambahBuktiReceive: (kartu: KartuPdff, jenis: string, berkas: File, kedatanganId?: string) => Promise<void> | void;
   /** Buang satu berkas bukti penerimaan. */
-  hapusBuktiReceive: (kartu: KartuPdff, jenis: string, nama: string) => void;
+  hapusBuktiReceive: (kartu: KartuPdff, jenis: string, nama: string) => Promise<void> | void;
   /**
    * Simpan satu kedatangan barang (stage Receive) — draft atau penerimaan.
    *
@@ -347,12 +351,14 @@ export default function PopupKartu({
   temuanTertutup = {},
   terima = [],
   barisHpp = [],
+  hppLive,
   aksi,
   onTutup,
   daftarVendor,
   petaVendor,
   namaPengirim,
   geserMasuk,
+  persistNonaktif = null,
 }: {
   kartu: KartuPdff | null;
   stage: StagePapan | undefined;
@@ -420,8 +426,10 @@ export default function PopupKartu({
   temuanTertutup?: Record<string, string[]>;
   /** Baris penerimaan per varian — sumber temuan "barang belum lengkap datang". */
   terima?: BarisTerima[];
-  /** Baris shipment HPP — sumber penjaga "HPP di bawah biaya beli". */
+  /** @deprecated Shipment contoh tidak lagi dipakai gerbang HPP. */
   barisHpp?: readonly BarisShipmentRingkas[];
+  /** Hasil HPP live bersama dari Papan untuk gerbang Lanjut Production. */
+  hppLive?: KeadaanHppLive;
   aksi: AksiStage;
   onTutup: () => void;
   /**
@@ -447,6 +455,12 @@ export default function PopupKartu({
    * dialog menutup mendadak tanpa fade.
    */
   geserMasuk?: boolean;
+  /**
+   * Alasan kartu ini tidak boleh menulis persisten (kartu contoh fallback
+   * / belum tersimpan di database). Terisi = banner jujur di popup +
+   * upload bukti & Kunci dinonaktifkan. Null = kartu server, normal.
+   */
+  persistNonaktif?: string | null;
 }) {
   // Hook WAJIB di atas early return: komponen ini mengembalikan null saat
   // tidak ada kartu, dan hook yang ditaruh sesudahnya melanggar aturan hooks.
@@ -525,6 +539,7 @@ export default function PopupKartu({
           temuanTertutup={temuanTertutup[kartu.id] ?? []}
           terima={terima}
           barisHpp={barisHpp}
+          hppLive={hppLive}
           aksi={aksi}
           daftarVendor={daftarVendor}
           petaVendor={petaVendor}
@@ -532,6 +547,7 @@ export default function PopupKartu({
           onToggleChat={() => setChatOpen((v) => !v)}
           namaPengirim={namaPengirim}
           onTutup={onTutup}
+          persistNonaktif={persistNonaktif}
         />
         {/*
           X pojok kanan atas GANDA (fany 2026-10-30): tombol tutup bawaan
@@ -838,7 +854,7 @@ export function IsiPopup({
   kembalikan = {},
   sudahLewat = [],
   sudahDisetujui = false,
-  barisHpp = [],
+  hppLive,
   aksi,
   daftarVendor,
   petaVendor,
@@ -846,6 +862,7 @@ export function IsiPopup({
   namaPengirim,
   onTutup,
   onToggleChat,
+  persistNonaktif = null,
 }: {
   kartu: KartuPdff;
   stage?: StagePapan;
@@ -937,13 +954,14 @@ export function IsiPopup({
    * pecah. Kosong = belum ada datanya, bukan "semuanya lengkap".
    */
   terima?: BarisTerima[];
-  /**
-   * Baris shipment HPP White Label, untuk gerbang tombol cepat di Discussion.
-   *
-   * Dioper terpisah dari `renderHpp` karena gerbang itu butuh baris yang sama
-   * dengan tabel HPP.
-   */
+  /** @deprecated Shipment contoh tidak lagi dipakai gerbang HPP. */
   barisHpp?: readonly BarisShipmentRingkas[];
+  /**
+   * Hasil HPP live bersama dari Papan. Gerbang Lanjut Production membaca
+   * peta ini (hasil mapper yang sama dengan badge + seksi); kosong/
+   * memuat/error menahan kartu. White Label membaca payment kartu live.
+   */
+  hppLive?: KeadaanHppLive;
   aksi?: AksiStage;
   /**
    * Daftar vendor + peta vendor → kategori untuk dropdown panel kiri.
@@ -959,6 +977,8 @@ export function IsiPopup({
   namaPengirim?: string;
   /** Menutup dialog — dipakai tombol Draft di footer kartu draft. */
   onTutup?: () => void;
+  /** Alasan upload bukti/Kunci dinonaktifkan (kartu contoh/belum tersimpan). */
+  persistNonaktif?: string | null;
 }) {
   const pcs = totalPcs(kartu);
   const varian = jumlahVarian(kartu);
@@ -1071,6 +1091,7 @@ export function IsiPopup({
   const tahapAkhir = kartu.tahapAkhir ?? {};
   const buktiTahapKartu = buktiTahap[kartu.id] ?? {};
   let bolehLanjutChat = false;
+  let alasanLanjutChat: string | null = null;
   if (bisaPrepare) {
     bolehLanjutChat = ringkas.lengkap;
   } else if (bisaCutting) {
@@ -1117,17 +1138,21 @@ export function IsiPopup({
         { nama: 'Jumlah upload POS', terisi: tahapAkhir.jumlahUploadPos !== undefined },
       ]).length === 0;
   } else if (bisaHpp) {
-    const { baris: shipmentChat, produkAmbigu: ambiguChat } =
-      sumber === 'whitelabel'
-        ? barisShipmentUntuk(kartu, barisHpp)
-        : { baris: null, produkAmbigu: null };
-    const gerbangChat = gerbangHpp(
-      kartu,
-      sumber,
-      kartu.detail.ongkosJahit,
-      shipmentChat ?? undefined
-    );
-    bolehLanjutChat = gerbangChat.bolehLanjut && ambiguChat === null;
+    const gerbangChat =
+      sumber === 'production'
+        ? gerbangHpp(kartu, sumber, kartu.detail.ongkosJahit, undefined, {
+            hasilLive: hppLive
+              ? hasilHppLiveUntukKartu(kartu, hppLive.perKartu.get(kartu.id))
+              : null,
+            keadaanLive: hppLive ?? {
+              status: 'tidak-aktif',
+              perKartu: new Map(),
+              error: null,
+            },
+          })
+        : gerbangHpp(kartu, sumber, kartu.detail.ongkosJahit);
+    bolehLanjutChat = gerbangChat.bolehLanjut;
+    alasanLanjutChat = gerbangChat.alasan;
   } else if (bisaFinanceValidate) {
     // (fany 2026-11-10): tidak ada lagi cek temuan — kartu tidak bisa sampai
     // ke sini tanpa menyelesaikan stage sebelumnya. Yang menahan kartu hanya
@@ -1210,6 +1235,14 @@ export function IsiPopup({
             )}
             aria-disabled={lihatLama || undefined}
           >
+      {persistNonaktif && (
+        <p
+          role="alert"
+          className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200"
+        >
+          {persistNonaktif}
+        </p>
+      )}
       <SeksiWarnaUkuran
         kartu={kartu}
         pcs={pcs}
@@ -1266,7 +1299,9 @@ export function IsiPopup({
           ringkas={ringkas}
           kunciBaris={bahanTerkunci[kartu.id] ?? {}}
           tujuan={stageBerikutnya}
-          aksi={aksiLihat}
+          // Kartu contoh/belum tersimpan: aksi dikosongkan supaya kotak
+          // Kunci mati — centangnya tidak boleh menulis ke server.
+          aksi={persistNonaktif ? undefined : aksiLihat}
         />
       )}
       {lihatCutting && (
@@ -1274,7 +1309,7 @@ export function IsiPopup({
           kartu={kartu}
           ringkas={ringkasCut}
           bukti={buktiCutting[kartu.id] ?? {}}
-          terkunci={terkunci}
+          terkunci={terkunci || persistNonaktif !== null}
           aksi={aksiLihat}
         />
       )}
@@ -1314,6 +1349,7 @@ export function IsiPopup({
           bukti={buktiReceive[kartu.id] ?? {}}
           tujuan={stageBerikutnya}
           tahap={kartu.tahapAkhir ?? {}}
+          terkunci={persistNonaktif !== null}
           aksi={aksiReceive}
         />
       )}
@@ -1324,9 +1360,10 @@ export function IsiPopup({
           sumber,
           bukti: buktiHpp[kartu.id] ?? {},
           buktiTahap: buktiTahapKartu,
-          terkunci: sudahDisetujui,
+          terkunci: sudahDisetujui || persistNonaktif !== null,
           tujuan: stageBerikutnya,
           aksi: aksiHpp,
+          hppLive,
         })}
 
       {/* Tiga cabang tiket 5. Ditambahkan, bukan menggantikan cabang di atas —
@@ -1336,7 +1373,7 @@ export function IsiPopup({
         <SeksiInvoiceLogistic
           kartu={kartu}
           bukti={buktiTahap[kartu.id] ?? {}}
-          terkunci={tahapLewat('invoice-logistic')}
+          terkunci={tahapLewat('invoice-logistic') || persistNonaktif !== null}
           tujuan={stageBerikutnya}
           aksi={aksiTahap}
         />
@@ -1345,7 +1382,7 @@ export function IsiPopup({
         <SeksiInvoiceProduct
           kartu={kartu}
           bukti={buktiTahap[kartu.id] ?? {}}
-          terkunci={tahapLewat('invoice-product')}
+          terkunci={tahapLewat('invoice-product') || persistNonaktif !== null}
           tujuan={stageBerikutnya}
           aksi={aksiTahap}
         />
@@ -1354,7 +1391,7 @@ export function IsiPopup({
         <SeksiUpload
           kartu={kartu}
           bukti={buktiTahap[kartu.id] ?? {}}
-          terkunci={tahapLewat('upload')}
+          terkunci={tahapLewat('upload') || persistNonaktif !== null}
           tujuan={stageBerikutnya}
           aksi={aksiTahap}
         />
@@ -1368,7 +1405,7 @@ export function IsiPopup({
           // ada yang tertukar. `aksiTahap` menukar tambah/hapus bukti ke
           // store itu, bukan ke store Cutting.
           bukti={buktiTahap[kartu.id] ?? {}}
-          terkunci={tahapLewat('finance-validate')}
+          terkunci={tahapLewat('finance-validate') || persistNonaktif !== null}
           aksi={aksiTahap}
         />
       )}
@@ -1431,6 +1468,7 @@ export function IsiPopup({
                 <div className="flex justify-end">
                   <Button
                     disabled={!bolehLanjutChat}
+                    title={alasanLanjutChat ?? undefined}
                     onClick={() => aksi?.lanjutStage(kartu)}
                   >
                     {labelLanjutChat}
@@ -1447,6 +1485,7 @@ export function IsiPopup({
               namaPengirim={namaPengirim}
               bisaApprove={bisaApprove}
               bolehLanjut={bolehLanjutChat}
+              alasanLanjut={alasanLanjutChat}
               // Tombol cepat Lanjut DIHILANGKAN saat melihat stage lama (fany
               // 2026-11-04): sama seperti tombol Lanjut di seksi tiap stage,
               // tampilan riwayat itu baca-saja.
@@ -2002,6 +2041,7 @@ function SeksiDiskusi({
   namaPengirim,
   bisaApprove,
   bolehLanjut,
+  alasanLanjut,
   labelLanjut,
 }: {
   kartu: KartuPdff;
@@ -2012,6 +2052,8 @@ function SeksiDiskusi({
   bisaApprove?: boolean;
   /** Gerbang tombol Lanjut cepat di stage lain — sama dengan gerbang sectionnya. */
   bolehLanjut?: boolean;
+  /** Alasan gerbang tertutup (HPP live/payment), tampil sebagai title tombol. */
+  alasanLanjut?: string | null;
   /** Label tombol Lanjut cepat; tidak ada = tidak ada stage berikutnya. */
   labelLanjut?: string;
 }) {
@@ -2396,6 +2438,7 @@ function SeksiDiskusi({
             type="button"
             size="sm"
             disabled={!bolehLanjut || kartu.draft === true}
+            title={alasanLanjut ?? undefined}
             onClick={() => aksi.lanjutStage(kartu)}
           >
             {labelLanjut}
@@ -3262,6 +3305,134 @@ function formatWaktu(iso: string): string {
   return d.toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' });
 }
 
+/**
+ * Popup lihat gambar di dalam aplikasi (fany 2026-11-04, "ga bsa pop up
+ * aja kah? daripada ke halaman baru"): isinya sengaja cuma gambar —
+ * mengikuti `PopupBuktiPasar`. Animasi dialog 300ms ease-out
+ * scale-from-0.97, sama seperti dialog lain (ketentuan). PDF tidak lewat
+ * sini: PDF dibuka di tab baru karena bukan gambar.
+ *
+ * Diekspor supaya thumbnail PO (PopupPo) memakai pola yang sama persis,
+ * bukan salinan kedua yang bisa berbeda animasi/ukurannya.
+ */
+export function DialogGambar({
+  gambar,
+  keterangan,
+  onTutup,
+}: {
+  gambar: { nama: string; url: string } | null;
+  keterangan: string;
+  onTutup: () => void;
+}) {
+  return (
+    <Dialog
+      open={gambar !== null}
+      onOpenChange={(buka) => {
+        if (!buka) onTutup();
+      }}
+    >
+      <DialogContent
+        className="duration-300 ease-out sm:max-w-2xl"
+        style={{ '--tw-enter-scale': '0.97' } as CSSProperties}
+      >
+        <DialogTitle>{gambar?.nama ?? keterangan}</DialogTitle>
+        <DialogDescription>{keterangan}</DialogDescription>
+        {gambar && (
+          <img
+            src={gambar.url}
+            alt={gambar.nama}
+            className="max-h-[70vh] w-full rounded-md border object-contain"
+          />
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/**
+ * Satu baris berkas bukti. Thumbnail GAMBAR membuka popup in-app;
+ * PDF/berkas lain membuka tab baru. Kegagalan memuat gambar dicatat per
+ * URL+tipe, jadi mengganti berkas (URL/tipe berubah) otomatis mencoba
+ * lagi — state gagal berkas lama tidak menempel ke berkas baru.
+ */
+function BarisBerkasBukti({
+  berkas: b,
+  terkunci,
+  onHapus,
+}: {
+  berkas: BerkasBukti;
+  terkunci: boolean;
+  onHapus: () => void;
+}) {
+  const [gambarDibuka, setGambarDibuka] = useState(false);
+  const [gagalUntuk, setGagalUntuk] = useState<string | null>(null);
+  const kunciGambar = `${b.tipe}|${b.url}`;
+  const adalahGambar = b.tipe.startsWith('image/') && gagalUntuk !== kunciGambar;
+  return (
+    <li className="space-y-1 rounded bg-background px-2 py-1.5 text-xs">
+      <div className="flex items-center gap-2">
+        {adalahGambar ? (
+          // Pratinjau, bukan sekadar nama berkas: untuk "foto SS register"
+          // isi fotonya justru satu-satunya yang perlu diperiksa sebelum
+          // kartu boleh lanjut. Klik thumbnail = popup gambar in-app,
+          // bukan tab baru.
+          <button
+            type="button"
+            aria-label={`Lihat ${b.nama}`}
+            title={`Lihat ${b.nama}`}
+            onClick={() => setGambarDibuka(true)}
+            className="shrink-0 cursor-pointer"
+          >
+            <img
+              src={b.url}
+              alt={b.nama}
+              className="size-10 rounded border object-cover"
+              onError={() => setGagalUntuk(kunciGambar)}
+            />
+          </button>
+        ) : (
+          <FileText className="size-4 shrink-0 text-muted-foreground" />
+        )}
+        <span className="min-w-0 flex-1 truncate">{b.nama}</span>
+        <span className="shrink-0 tabular-nums text-muted-foreground">
+          {(b.ukuran / 1024).toFixed(0)} KB
+        </span>
+        {/* PDF (dan berkas bukan gambar) tidak bisa dirender di sini, jadi
+            dibuka di tab baru. Dirender sebagai <a>, bukan <button> dengan
+            onClick: ini memang tautan. Gambar tidak memakai tombol ini —
+            jalannya lewat thumbnail + popup di atas. */}
+        {!adalahGambar && (
+          <Button
+            variant="ghost"
+            size="icon"
+            className="size-6 shrink-0"
+            aria-label={`Buka ${b.nama}`}
+            render={<a href={b.url} target="_blank" rel="noopener noreferrer" />}
+          >
+            <ExternalLink />
+          </Button>
+        )}
+        {!terkunci && (
+          <Button
+            variant="ghost"
+            size="icon"
+            className="size-6 shrink-0 text-muted-foreground hover:text-destructive"
+            aria-label={`Hapus ${b.nama}`}
+            onClick={onHapus}
+          >
+            <X />
+          </Button>
+        )}
+      </div>
+      <DialogGambar
+        gambar={gambarDibuka ? { nama: b.nama, url: b.url } : null}
+        keterangan="Bukti"
+        onTutup={() => setGambarDibuka(false)}
+      />
+    </li>
+  );
+}
+
 export function KotakBukti({
   jenis,
   judul,
@@ -3288,14 +3459,15 @@ export function KotakBukti({
    * pemanggil kedua tidak perlu berbohong soal store mana yang dia pakai.
    */
   aksi?: {
-    tambahBukti: (kartu: KartuPdff, jenis: string, berkas: File) => void;
-    hapusBukti: (kartu: KartuPdff, jenis: string, nama: string) => void;
+    tambahBukti: (kartu: KartuPdff, jenis: string, berkas: File, kedatanganId?: string) => Promise<void> | void;
+    hapusBukti: (kartu: KartuPdff, jenis: string, nama: string) => Promise<void> | void;
   };
   kartu: KartuPdff;
   /** Bukti sudah disetujui: tidak bisa ditambah, tidak bisa dihapus. */
   terkunci?: boolean;
 }) {
   const input = useRef<HTMLInputElement>(null);
+  const [mengunggah, setMengunggah] = useState(false);
 
   return (
     <div
@@ -3317,52 +3489,12 @@ export function KotakBukti({
       {berkas.length > 0 && (
         <ul className="space-y-1.5">
           {berkas.map((b) => (
-            <li key={b.nama} className="space-y-1 rounded bg-background px-2 py-1.5 text-xs">
-              <div className="flex items-center gap-2">
-                {b.tipe.startsWith('image/') ? (
-                  // Pratinjau, bukan sekadar nama berkas: untuk "foto SS register"
-                  // isi fotonya justru satu-satunya yang perlu diperiksa sebelum
-                  // kartu boleh lanjut, jadi menampilkan namanya saja tidak
-                  // memberi user apa pun untuk diverifikasi.
-                  <img
-                    src={b.url}
-                    alt={b.nama}
-                    className="size-10 shrink-0 rounded border object-cover"
-                  />
-                ) : (
-                  <FileText className="size-4 shrink-0 text-muted-foreground" />
-                )}
-                <span className="min-w-0 flex-1 truncate">{b.nama}</span>
-                <span className="shrink-0 tabular-nums text-muted-foreground">
-                  {(b.ukuran / 1024).toFixed(0)} KB
-                </span>
-                {/* PDF (dan berkas apa pun) tidak bisa dirender di sini, jadi
-                    dibuka di tab baru. Dirender sebagai <a>, bukan <button>
-                    dengan onClick: ini memang tautan, dan sebagai tautan
-                    user bisa klik tengah atau "open in new tab" seperti pada
-                    berkas biasa. Base UI menyediakan `render` untuk ini. */}
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="size-6 shrink-0"
-                  aria-label={`Buka ${b.nama}`}
-                  render={<a href={b.url} target="_blank" rel="noopener noreferrer" />}
-                >
-                  <ExternalLink />
-                </Button>
-                {!terkunci && (
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="size-6 shrink-0 text-muted-foreground hover:text-destructive"
-                    aria-label={`Hapus ${b.nama}`}
-                    onClick={() => aksi?.hapusBukti(kartu, jenis, b.nama)}
-                  >
-                    <X />
-                  </Button>
-                )}
-              </div>
-            </li>
+            <BarisBerkasBukti
+              key={b.id ?? b.nama}
+              berkas={b}
+              terkunci={terkunci}
+              onHapus={() => void aksi?.hapusBukti(kartu, jenis, String(b.id ?? b.nama))}
+            />
           ))}
         </ul>
       )}
@@ -3377,9 +3509,10 @@ export function KotakBukti({
           variant={sudahAda ? 'outline' : 'secondary'}
           size="sm"
           className="w-full"
+          disabled={mengunggah}
           onClick={() => input.current?.click()}
         >
-          {sudahAda ? 'Tambah berkas lain' : 'Unggah'}
+          {mengunggah ? 'Mengunggah…' : sudahAda ? 'Tambah berkas lain' : 'Unggah'}
         </Button>
       )}
       <input
@@ -3389,13 +3522,22 @@ export function KotakBukti({
         accept={terima}
         className="hidden"
         aria-label={`Unggah ${judul}`}
+        disabled={terkunci || mengunggah}
         onChange={(e) => {
           const dipilih = Array.from(e.target.files ?? []);
           // Dikosongkan setelah dipakai supaya berkas yang sama bisa dipilih
           // ulang — tanpa ini, memilih berkas yang sama dua kali tidak memicu
           // onChange, jadi tombolnya terlihat tidak bekerja.
           e.target.value = '';
-          for (const f of dipilih) aksi?.tambahBukti(kartu, jenis, f);
+          if (dipilih.length === 0 || !aksi) return;
+          // SEQUENTIAL, bukan paralel: token CSRF dirotasi server setelah
+          // tiap mutasi, unggahan bersamaan membawa token hangus. Tombol
+          // + input mati selama antrean jalan supaya batch kedua tidak
+          // ikut berangkat di tengah.
+          setMengunggah(true);
+          void jalankanBerurutan(dipilih, (f) => Promise.resolve(aksi.tambahBukti(kartu, jenis, f))).finally(
+            () => setMengunggah(false),
+          );
         }}
       />
     </div>
@@ -3449,6 +3591,9 @@ function DetailReceipt({
 }) {
   // Gambar yang sedang dibuka sebagai popup (fany 2026-11-04).
   const [gambarDibuka, setGambarDibuka] = useState<BerkasBukti | null>(null);
+  // Thumbnail yang gagal dimuat, dicatat per tipe+URL: berkas pengganti
+  // dengan URL/tipe baru dicoba lagi, tidak ikut dianggap gagal.
+  const [thumbnailGagal, setThumbnailGagal] = useState<ReadonlySet<string>>(new Set());
   const varian = barisVarian(kartu);
   const baris = Object.entries(receipt.datang).map(([kunci, datang]) => {
     const v = varian.find((b) => b.kunci === kunci);
@@ -3479,7 +3624,23 @@ function DetailReceipt({
       0
     );
   const sisaSetelah = Math.max(0, planTotal - masukKumulatif);
-  const bukti = receipt.bukti ?? [];
+  // Bukti receipt = catatan di kedatangan + berkas server yang
+  // kedatangan_id-nya menunjuk receipt ini (yang kedua sumber kebenaran
+  // persisten; yang pertama menjaga receipt lama tetap tampil).
+  const berkasServer = Object.values(buktiKartu)
+    .flat()
+    .filter((f) => receipt.id && f.kedatanganId === receipt.id);
+  const bukti = [
+    ...(receipt.bukti ?? []),
+    ...berkasServer
+      .filter((f) => !(receipt.bukti ?? []).some((b) => b.nama === f.nama))
+      .map((f) => ({
+        jenis: (f.nama.toLowerCase().includes('surat') ? 'Surat Jalan' : 'Bukti Terima') as
+          | 'Bukti Terima'
+          | 'Surat Jalan',
+        nama: f.nama,
+      })),
+  ];
   return (
     <div className="space-y-4">
       <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm sm:grid-cols-4">
@@ -3585,11 +3746,14 @@ function DetailReceipt({
               // gambar. Kalau tidak ketemu — mis. receipt contoh yang namanya
               // ditulis tangan di data — tampil kotak pengganti (ikon gambar /
               // ikon berkas) dan barisnya bukan tautan.
-              const berkas = Object.values(buktiKartu)
-                .flat()
-                .find((f) => f.nama === b.nama);
+              const berkas =
+                berkasServer.find((f) => f.nama === b.nama) ??
+                Object.values(buktiKartu)
+                  .flat()
+                  .find((f) => f.nama === b.nama && !f.kedatanganId);
               const adalahGambar = berkas
-                ? berkas.tipe.startsWith('image/')
+                ? berkas.tipe.startsWith('image/') &&
+                  !thumbnailGagal.has(`${berkas.tipe}|${berkas.url}`)
                 : /\.(jpe?g|png|webp)$/i.test(b.nama);
               const isi = (
                 <>
@@ -3598,6 +3762,9 @@ function DetailReceipt({
                       src={berkas.url}
                       alt={b.nama}
                       className="size-12 shrink-0 rounded-md border object-cover"
+                      onError={() =>
+                        setThumbnailGagal((lama) => new Set(lama).add(`${berkas.tipe}|${berkas.url}`))
+                      }
                     />
                   ) : (
                     <span className="flex size-12 shrink-0 items-center justify-center rounded-md border bg-muted/50">
@@ -3644,31 +3811,11 @@ function DetailReceipt({
         )}
       </div>
 
-      {/* Popup lihat gambar (fany 2026-11-04): fotonya dibuka sebagai popup
-          di dalam aplikasi, bukan halaman baru. Isinya sengaja cuma gambar —
-          mengikuti `PopupBuktiPasar`. Animasi dialog 300ms ease-out
-          scale-from-0.97, sama seperti dialog lain (ketentuan). */}
-      <Dialog
-        open={gambarDibuka !== null}
-        onOpenChange={(buka) => {
-          if (!buka) setGambarDibuka(null);
-        }}
-      >
-        <DialogContent
-          className="duration-300 ease-out sm:max-w-2xl"
-          style={{ '--tw-enter-scale': '0.97' } as CSSProperties}
-        >
-          <DialogTitle>{gambarDibuka?.nama ?? 'Bukti Terima'}</DialogTitle>
-          <DialogDescription>Bukti Terima</DialogDescription>
-          {gambarDibuka && (
-            <img
-              src={gambarDibuka.url}
-              alt={gambarDibuka.nama}
-              className="max-h-[70vh] w-full rounded-md border object-contain"
-            />
-          )}
-        </DialogContent>
-      </Dialog>
+      <DialogGambar
+        gambar={gambarDibuka ? { nama: gambarDibuka.nama, url: gambarDibuka.url } : null}
+        keterangan="Bukti Terima"
+        onTutup={() => setGambarDibuka(null)}
+      />
     </div>
   );
 }
@@ -3680,6 +3827,7 @@ function SeksiReceive({
   kedatangan,
   bukti,
   tahap,
+  terkunci = false,
   aksi,
 }: {
   kartu: KartuPdff;
@@ -3690,6 +3838,8 @@ function SeksiReceive({
   tujuan?: StagePapan;
   /** Isi tahap akhir kartu — dibaca untuk gerbang Q9 (Solution + Log). */
   tahap: DataTahapAkhir;
+  /** Upload bukti dinonaktifkan (kartu contoh/belum tersimpan). */
+  terkunci?: boolean;
   aksi?: AksiStage;
 }) {
   // Draft yang sedang diisi. Satu saja per kartu: dua draft sekaligus berarti
@@ -3746,6 +3896,9 @@ function SeksiReceive({
   const urutBaru = kedatangan.reduce((m, k) => Math.max(m, k.urut), 0) + 1;
 
   const [form, setForm] = useState<Kedatangan>(() => ({
+    // Id stabil sejak formulir lahir: bukti yang diunggah sebelum draft
+    // disimpan sudah mengait ke kedatangan yang benar.
+    id: idKedatanganBaru(),
     urut: 0,
     tanggal: new Date().toISOString().slice(0, 10),
     lokasi: LOKASI_TERIMA[0].value,
@@ -3762,6 +3915,32 @@ function SeksiReceive({
   // cutting, bukan surat jalan; tapi berkasnya tetap perlu diunggah, dan
   // bagian Bukti Terima di riwayat sudah menampilkan jenis ini.
   const jenisBukti = JENIS_BUKTI_RECEIVE;
+
+  // Kedatangan yang sedang diisi (draft tersimpan atau formulir baru) dan
+  // buktinya: hanya berkas dengan kedatangan_id itu yang tampil di formulir,
+  // bukan seluruh bukti Receive kartu.
+  const kedatanganAktif = draft ?? form;
+  const buktiForm: Record<string, BerkasBukti[]> = Object.fromEntries(
+    Object.entries(bukti).map(([jenis, daftar]) => [
+      jenis,
+      daftar.filter((b) => b.kedatanganId === kedatanganAktif.id),
+    ])
+  );
+  const aksiBuktiReceive: AksiStage | undefined = aksi && {
+    ...aksi,
+    tambahBukti: (k, jenis, berkas) => aksi.tambahBukti(k, jenis, berkas, kedatanganAktif.id),
+  };
+  const buktiUntukIsi = (id: string | undefined) =>
+    Object.entries(bukti).flatMap(([jenis, daftar]) =>
+      daftar
+        .filter((b) => b.kedatanganId === id)
+        .map((b) => ({
+          jenis: (jenis === 'surat-jalan' ? 'Surat Jalan' : 'Bukti Terima') as
+            | 'Bukti Terima'
+            | 'Surat Jalan',
+          nama: b.nama,
+        }))
+    );
 
   return (
     <section className="space-y-4">
@@ -3936,9 +4115,10 @@ function SeksiReceive({
                 jenis={j.id}
                 judul={j.judul}
                 terima={j.terima}
-                sudahAda={(bukti[j.id]?.length ?? 0) > 0}
-                berkas={bukti[j.id] ?? []}
-                aksi={aksi}
+                sudahAda={(buktiForm[j.id]?.length ?? 0) > 0}
+                berkas={buktiForm[j.id] ?? []}
+                terkunci={terkunci}
+                aksi={aksiBuktiReceive}
                 kartu={kartu}
               />
             ))}
@@ -3958,6 +4138,7 @@ function SeksiReceive({
                   onClick={() => {
                     aksi?.hapusKedatangan(kartu, draft.urut);
                     setDraftBaru(false);
+                    setForm((f) => ({ ...f, id: idKedatanganBaru(), datang: {} }));
                   }}
                 >
                   Buang Draft
@@ -3972,6 +4153,8 @@ function SeksiReceive({
                   // pertamanya menimpa baris yang salah.
                   const isi: Kedatangan = {
                     ...(draft ?? form),
+                    id: kedatanganAktif.id ?? idKedatanganBaru(),
+                    bukti: buktiUntukIsi(kedatanganAktif.id),
                     // Lokasi selalu gudang HQ — tidak ada pilihan lain.
                     lokasi: LOKASI_TERIMA[0].value,
                     urut: draft?.urut ?? urutBaru,
@@ -3987,6 +4170,8 @@ function SeksiReceive({
                 onClick={() => {
                   const isi: Kedatangan = {
                     ...(draft ?? form),
+                    id: kedatanganAktif.id ?? idKedatanganBaru(),
+                    bukti: buktiUntukIsi(kedatanganAktif.id),
                     // Lokasi selalu gudang HQ — tidak ada pilihan lain.
                     lokasi: LOKASI_TERIMA[0].value,
                     urut: draft?.urut ?? urutBaru,
@@ -3994,6 +4179,18 @@ function SeksiReceive({
                   };
                   aksi?.simpanKedatangan(kartu, isi);
                   setDraftBaru(false);
+                  // Formulir berikutnya kedatangan BARU dengan id baru —
+                  // buktinya tidak boleh mengait ke receipt yang barusan final.
+                  setForm({
+                    id: idKedatanganBaru(),
+                    urut: 0,
+                    tanggal: new Date().toISOString().slice(0, 10),
+                    lokasi: LOKASI_TERIMA[0].value,
+                    sumber: SUMBER_TERIMA[0].value,
+                    datang: {},
+                    dicatatOleh: '',
+                    status: 'draft',
+                  });
                 }}
               >
                 Simpan Penerimaan

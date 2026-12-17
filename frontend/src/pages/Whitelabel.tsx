@@ -1,77 +1,22 @@
 import { useMemo } from 'react';
 import TabelPratinjau, { type KolomPratinjau } from '@/components/TabelPratinjau';
-import BannerPratinjau from '@/components/BannerPratinjau';
-import { KOTA_NEGARA, LOGISTIK, MATA_UANG } from '@/lib/opsi';
+import { opsiDariBaris } from '@/lib/filterTabel';
+import MasterDataState from '@/components/MasterDataState';
+import type { BarisWhitelabel } from '@/lib/masterData';
+import { useMasterData } from '@/lib/useMasterData';
 
-// ===== Tabel White Label (pratinjau) =====
-//
-// Sembilan kolom sesuai daftar owner 7 September 2026, ditambah Workcode PDFF
-// di urutan terakhir pada 8 September. Data contoh, bukan dari database —
-// koneksinya menyusul setelah disetujui.
-//
-// Catatan untuk step koneksi nanti: kolom 7 (Invoice Logistic) dan 8 (Proof
-// Payment Logistic) keduanya bertipe FOTO, jadi butuh dua endpoint unggah
-// terpisah atau satu endpoint dengan penanda jenis berkas.
+export type { BarisWhitelabel } from '@/lib/masterData';
 
-export interface BarisWhitelabel {
-  id: number;
-  codeShipment: string;
-  cityCountry: string;
-  currency: string;
-  logisticName: string;
-  noInvoiceLogistic: string;
-  dateInvoiceLogistic: string;
-  invoiceLogistic: string | null;
-  proofPaymentLogistic: string | null;
-  /**
-   * Workcode PDFF — penanda batch produksi yang memakai barang shipment ini.
-   * Ditambah 8 September 2026 sebagai kolom terakhir.
-   */
-  workcodePdff: string;
-}
-
-const barisContoh: BarisWhitelabel[] = [
-  {
-    id: 1,
-    // Kode shipment dibuat sendiri dan bergantung asal negara (spesifikasi
-    // owner: "unique kode buatan sendiri tergantung asal negara importnya").
-    codeShipment: 'SH-TH-2609-001',
-    cityCountry: 'Bangkok-Thailand',
-    currency: 'THB',
-    logisticName: 'Transindo Global',
-    noInvoiceLogistic: 'TG/TH/8842A',
-    dateInvoiceLogistic: '2026-09-01',
-    invoiceLogistic: 'contoh',
-    proofPaymentLogistic: 'contoh',
-    workcodePdff: 'LVU-TOP-11-EBK-B01-WL',
-  },
-  {
-    id: 2,
-    codeShipment: 'SH-CN-2609-002',
-    cityCountry: 'Guangzhou-China',
-    currency: 'CNY',
-    logisticName: 'MJ Logistics',
-    noInvoiceLogistic: 'MJ/CN/2210F',
-    dateInvoiceLogistic: '2026-09-03',
-    invoiceLogistic: 'contoh',
-    proofPaymentLogistic: null,
-    workcodePdff: 'LVU-TOP-11-EWH-B02-WL',
-  },
-  {
-    id: 3,
-    codeShipment: 'SH-ID-2609-003',
-    cityCountry: 'Jakarta-Indonesia',
-    currency: 'IDR',
-    logisticName: 'Transindo Global',
-    noInvoiceLogistic: 'TG/ID/0091C',
-    dateInvoiceLogistic: '2026-09-05',
-    invoiceLogistic: null,
-    proofPaymentLogistic: null,
-    workcodePdff: 'LVU-BTM-04-SBK-B01-WL',
-  },
-];
-
+// Satu baris per kartu White Label, diperkaya shipment lama hanya bila kode
+// shipmentnya sama persis. City-Country belum tersimpan; bukti invoice/
+// pembayaran dari metadata files.
 export default function Whitelabel() {
+  const { data, loading, refreshing, error, refresh } = useMasterData({
+    whitelabel: true,
+    master: true,
+  });
+  const rows = useMemo(() => data?.whitelabel ?? [], [data]);
+
   const kolom: KolomPratinjau<BarisWhitelabel>[] = useMemo(
     () => [
       { key: 'codeShipment', label: 'Code Shipment', value: (r) => r.codeShipment },
@@ -80,20 +25,20 @@ export default function Whitelabel() {
         label: 'City-Country',
         value: (r) => r.cityCountry,
         jenis: 'badge',
-        filterOptions: [...KOTA_NEGARA],
+        filterOptions: opsiDariBaris(rows, (r) => r.cityCountry),
       },
       {
         key: 'currency',
         label: 'Currency',
         value: (r) => r.currency,
         jenis: 'badge',
-        filterOptions: [...MATA_UANG],
+        filterOptions: opsiDariBaris(rows, (r) => r.currency),
       },
       {
         key: 'logisticName',
         label: 'Logistic Name',
         value: (r) => r.logisticName,
-        filterOptions: [...LOGISTIK],
+        filterOptions: opsiDariBaris(rows, (r) => r.logisticName),
       },
       { key: 'noInvoiceLogistic', label: 'No Invoice Logistic', value: (r) => r.noInvoiceLogistic },
       {
@@ -110,7 +55,7 @@ export default function Whitelabel() {
       },
       { key: 'workcodePdff', label: 'Workcode PDFF', value: (r) => r.workcodePdff },
     ],
-    []
+    [rows],
   );
 
   const searchFields = useMemo(
@@ -118,21 +63,24 @@ export default function Whitelabel() {
       { label: 'Code Shipment', get: (r: BarisWhitelabel) => r.codeShipment },
       { label: 'No Invoice', get: (r: BarisWhitelabel) => r.noInvoiceLogistic },
       { label: 'Logistic', get: (r: BarisWhitelabel) => r.logisticName },
+      { label: 'Workcode PDFF', get: (r: BarisWhitelabel) => r.workcodePdff },
     ],
-    []
+    [],
   );
 
   return (
-    <div className="space-y-4">
-      <BannerPratinjau modul="White Label" jumlahKolom={kolom.length} />
+    <MasterDataState loading={loading} error={error} onRetry={refresh}>
       <TabelPratinjau
-        rows={barisContoh}
+        rows={rows}
         columns={kolom}
         searchFields={searchFields}
         searchPlaceholder="Cari shipment…"
         itemLabel="shipment"
         rowKey={(r) => r.id}
+        onRefresh={refresh}
+        refreshing={refreshing}
+        emptyMessage="Belum ada kartu White Label atau shipment di database."
       />
-    </div>
+    </MasterDataState>
   );
 }

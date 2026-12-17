@@ -115,6 +115,8 @@ export interface DetailKartu {
   /**
    * Persentase komponen pricing harga jual final per kartu (dapat diubah di
    * stage HPP & Price). Opsional — bila belum diatur, memakai bawaan di `hpp.ts`.
+   * Disimpan persisten lewat `tahap_akhir.pricingHargaJual` (lihat
+   * fulfillmentApi) supaya tidak perlu kolom/DDL baru.
    */
   pricingHargaJual?: KomponenPricingPersen;
 }
@@ -260,6 +262,12 @@ export interface DataTahapAkhir {
    * dua bukti. Kosong berarti belum dicatat, bukan belum diunggah.
    */
   voucherIdImportPos?: string;
+  /**
+   * Persentase pricing harga jual final — slot simpan persisten untuk
+   * `detail.pricingHargaJual`. Di layar dibaca lewat detail; di database
+   * menempel di JSONB tahap_akhir yang sudah ada.
+   */
+  pricingHargaJual?: KomponenPricingPersen;
 }
 
 export interface BarisBahan {
@@ -536,6 +544,12 @@ export const AKHIRAN_WORKCODE: Record<'production' | 'whitelabel', string> = {
  * halaman HPP, di tabel Production Fulfillment, dan di kartu popup semuanya
  * membaca konstanta yang sama.
  */
+/**
+ * @deprecated Harga jual final sekarang HPP + komponen pricing persentase
+ * per kartu (`hitungPricingHargaJual` di hpp.ts, commit master 796a0ac).
+ * Konstanta margin global lama dipertahankan hanya agar pemanggil lama tidak
+ * pecah; jangan pakai untuk angka baru.
+ */
 export const MARGIN_HARGA_JUAL = 2.4;
 
 /**
@@ -727,26 +741,25 @@ export interface Temuan {
 }
 
 /**
- * Satu berkas yang dipilih pengguna.
- *
- * Sengaja bukan `File`: `File` tidak bisa di-*snapshot* ke markup server, dan
- * state React harus bisa dibaca ulang setelah render. Yang disimpan di state
- * data deskriptif — nama, ukuran, tipe — plus `url` hasil
- * `URL.createObjectURL`, yang cukup untuk menampilkan pratinjau dan membuka
- * PDF. Berkas aslinya tetap dipegang browser lewat object URL itu; tidak ada
- * yang dikirim ke server.
+ * Satu berkas bukti yang sudah persisten di server
+ * (`/api/live-semua/files`): metadata + URL kontennya. State layar hanya
+ * diisi dari metadata balasan server setelah unggah berhasil — berkas
+ * yang gagal unggah tidak pernah tampil sebagai bukti terkumpul, dan
+ * kartu contoh fallback tidak boleh mengunggah sama sekali.
  */
 export interface BerkasBukti {
+  /** Id berkas di server (/api/live-semua/files). Kosong = belum persisten. */
+  id?: string | number;
+  /** Kedatangan pemilik bukti Receive ini, bila terkait receipt tertentu. */
+  kedatanganId?: string;
   nama: string;
   ukuran: number;
   tipe: string;
   /**
-   * `blob:` URL dari `URL.createObjectURL(file)`, dibuat saat berkas dipilih.
-   *
-   * Wajib ada karena tanpa ini user tidak bisa MELIHAT apa yang baru diunggah
-   * — daftar nama berkas bukan bukti apa pun, dan untuk "foto SS register"
-   * isi fotonya justru satu-satunya yang perlu diperiksa. URL-nya dibuang
-   * bersama berkasnya; jangan disimpan lebih lama dari umur component-nya.
+   * URL konten berkas di server. Wajib ada karena tanpa ini user tidak
+   * bisa MELIHAT apa yang baru diunggah — daftar nama berkas bukan bukti
+   * apa pun, dan untuk "foto SS register" isi fotonya justru satu-satunya
+   * yang perlu diperiksa.
    */
   url: string;
 }
@@ -977,6 +990,13 @@ export interface BuktiKedatangan {
 }
 
 export interface Kedatangan {
+  /**
+   * Id stabil kedatangan — pengait bukti Receive (kedatangan_id di metadata
+   * berkas). Opsional di tipe karena data lama belum punya; saat dimuat/
+   * disimpan id-nya dipastikan ada (`pastikanIdKedatangan`) dan ikut
+   * tersimpan di kartu, jadi receipt yang sama selalu menunjuk id yang sama.
+   */
+  id?: string;
   /** Nomor urut per kartu, 1..n. Ditampilkan sebagai badge `Receipt #n`. */
   urut: number;
   tanggal: string;
@@ -1017,6 +1037,20 @@ export interface Kedatangan {
 
 /** Kedatangan per kartu, dua tingkat seperti store bukti lainnya. */
 export type KedatanganKartu = Record<string, Kedatangan[]>;
+
+/** Id kedatangan baru yang stabil selama receipt itu hidup. */
+export function idKedatanganBaru(): string {
+  return `ked-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+/**
+ * Pastikan kedatangan punya id. Kedatangan lama tanpa id diberi id
+ * DETERMINISTIK dari kartu+urut — muat ulang sebelum tersimpan menghasilkan
+ * id yang sama, bukan id baru yang mengyatimkan bukti yang sudah terunggah.
+ */
+export function pastikanIdKedatangan(kartuId: string, k: Kedatangan): Kedatangan {
+  return k.id ? k : { ...k, id: `ked-${kartuId}-${k.urut}` };
+}
 
 /** Jenis bukti Receive. Id-nya unik, tidak dipakai tahap lain. */
 export const JENIS_BUKTI_RECEIVE = [
