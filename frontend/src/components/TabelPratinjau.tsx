@@ -572,11 +572,29 @@ function renderCell<T extends object>(row: T, kolom: KolomPratinjau<T>) {
   if (kolom.render) return kolom.render(row);
 
   switch (kolom.jenis) {
-    case 'foto':
-      // Pratinjau: belum ada berkas asli, jadi ditampilkan penanda kotak,
-      // bukan <img> dengan src kosong — itu akan memicu permintaan gagal ke
-      // server di setiap baris.
-      return kosong ? KOSONG : FOTO_BOX;
+    case 'foto': {
+      if (kosong) return KOSONG;
+      const url = String(nilai);
+      const berkasAsli =
+        url.startsWith('/uploads/') || url.startsWith('http://') || url.startsWith('https://') || url.startsWith('data:image/');
+      if (!berkasAsli) return FOTO_BOX;
+      const pdf = url.toLowerCase().includes('.pdf');
+      return (
+        <a
+          href={url}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label={`Buka ${kolom.label}`}
+          className="inline-flex h-8 w-8 items-center justify-center overflow-hidden rounded border bg-muted text-[10px] text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          {pdf ? (
+            'PDF'
+          ) : (
+            <img src={url} alt="" loading="lazy" className="h-full w-full object-cover" />
+          )}
+        </a>
+      );
+    }
     case 'badge': {
       if (kosong) return KOSONG;
       const warna = kolom.warna?.(row) ?? 'netral';

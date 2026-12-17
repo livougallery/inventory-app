@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import {
@@ -10,6 +10,8 @@ import {
 } from '@/components/ui/dialog';
 import { Search, X } from 'lucide-react';
 import { KATEGORI_VENDOR, PIC, SIZE } from '@/lib/opsi';
+import { apiJson } from '@/lib/api';
+import { daftarProdukDariApi, type ProdukApi } from '@/lib/registerProduk';
 import { PRODUK_REGISTER, type ProdukRegister, type SpesifikasiProduksi } from '@/lib/produk';
 import type {
   BarisWarna,
@@ -371,8 +373,38 @@ export default function FormProduksiBaru({
   const [error, setError] = useState('');
 
   const opsiVendor = KATEGORI_VENDOR[sumber === 'production' ? 'production' : 'white_label'];
+
+  // Daftar produk dari Register LIVE (endpoint yang sama dengan halaman
+  // Register Produk, pemetaan yang sama lewat `daftarProdukDariApi`).
+  //
+  // Sebelumnya picker ini menyaring `PRODUK_REGISTER` statis — empat produk
+  // contoh — jadi produk yang benar-benar terdaftar di Register (Meera
+  // Sweater, Row Pants, Gena Pants) tidak pernah bisa dipilih dan kartu
+  // produksi untuk produk asli tidak bisa dibuat sama sekali. Terbukti saat
+  // testing input data real Gena Pants, 2026-12-03: "Produk tidak
+  // ditemukan." untuk semua produk di luar empat contoh itu.
+  //
+  // `PRODUK_REGISTER` hanya jadi cadangan bila muat gagal (server mati):
+  // persis pola papan di belakang form ini, yang juga jatuh ke kartu contoh
+  // dan tidak menyimpan apa pun ke server selama muatnya gagal. Begitu muat
+  // berhasil, daftar contoh TIDAK dicampur — yang tampil murni produk live.
+  const [produkLive, setProdukLive] = useState<ProdukRegister[] | null>(null);
+  useEffect(() => {
+    let batal = false;
+    apiJson<{ data: ProdukApi[] }>('/api/register-produk/products/register')
+      .then((json) => {
+        if (!batal) setProdukLive(daftarProdukDariApi(json.data));
+      })
+      .catch(() => {
+        // Diam saja: daftar contoh tetap dipakai (lihat komentar di atas).
+      });
+    return () => {
+      batal = true;
+    };
+  }, []);
+
   const q = query.trim().toLowerCase();
-  const daftar = PRODUK_REGISTER.filter(
+  const daftar = (produkLive ?? PRODUK_REGISTER).filter(
     (p) =>
       q === '' ||
       `${p.nama} ${p.spesifikasi.designCode} ${p.kategori}`.toLowerCase().includes(q)
@@ -404,18 +436,39 @@ export default function FormProduksiBaru({
 
     // Konversi yang sama dengan `simpan()` form lama: warna tanpa qty dibuang,
     // kode bentrok diselesaikan `kodeUnik`, bahan dipisah `pisahBahan`.
+    //
+    // SATU pengecualian (2026-12-03, temuan testing data real Gena Pants):
+    // produk dari Register live TIDAK membawa angka rencana sama sekali —
+    // varian Register hanya mencatat warna & ukuran yang ada (`qty: 0` di
+    // `produkDariApi`), karena qty produksi memang bukan urusan Register.
+    // Membuang semua baris tanpa qty seperti biasa berarti SEMUA produk
+    // asli ditolak ("belum punya rencana warna & ukuran") dan hanya empat
+    // produk contoh bawaan — yang spesifikasinya membawa qty contoh — yang
+    // bisa dibuatkan kartu. Jadi: bila tidak ada satu pun qty di seluruh
+    // spesifikasi, warna & ukurannya tetap dibawa dengan qty 0 (ukuran
+    // persis dari spesifikasi, bukan semua ukuran yang dikenal form), dan
+    // angkanya diisi saat draft kartu diedit di popup Propose — memang di
+    // situlah plan qty diedit untuk kartu draft. Produk yang punya qty di
+    // sebagian ukuran tetap memakai aturan lama: ukuran tanpa qty dibuang.
+    const adaQtyDiSpec = sp.warna.some((w) => w.pcs.some((p) => p.qty > 0));
     const barisWarna: BarisWarna[] = [];
     const kodeDipakai = new Set<string>();
-    for (const w of warnaForm) {
+    warnaForm.forEach((w, i) => {
       const nama = w.nama.trim();
-      if (nama === '') continue;
-      const pcs = UKURAN.map((u) => ({ ukuran: u, qty: angka(w.pcs[u] ?? '') ?? 0 })).filter(
+      if (nama === '') return;
+      let pcs = UKURAN.map((u) => ({ ukuran: u, qty: angka(w.pcs[u] ?? '') ?? 0 })).filter(
         (p) => p.qty > 0
       );
-      if (pcs.length === 0) continue;
+      if (pcs.length === 0 && !adaQtyDiSpec) {
+        // Ukuran disaring lewat UKURAN: spesifikasi membawa teks bebas,
+        // sedangkan baris warna form hanya menerima ukuran yang dikenalnya.
+        const ukuranSpec = new Set((sp.warna[i]?.pcs ?? []).map((p) => p.ukuran));
+        pcs = UKURAN.filter((u) => ukuranSpec.has(u)).map((u) => ({ ukuran: u, qty: 0 }));
+      }
+      if (pcs.length === 0) return;
       const kode = kodeUnik(nama, w.kode, kodeDipakai);
       barisWarna.push({ nama, kode, pcs });
-    }
+    });
     if (barisWarna.length === 0) {
       setError('Produk ini belum punya rencana warna & ukuran di Register.');
       return;

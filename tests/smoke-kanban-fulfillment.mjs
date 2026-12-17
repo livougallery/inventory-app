@@ -136,8 +136,8 @@ import {
 } from './src/pages/production-fulfillment/hpp';
 import SeksiHppPrice, { JENIS_BUKTI_HPP } from './src/pages/production-fulfillment/SeksiHppPrice';
 import { temuanKartu, labelStageAsal } from './src/pages/production-fulfillment/temuan';
-import { barisContoh as barisContohHpp } from './src/pages/HppPratinjau';
-import { barisContoh as barisPdffContoh, hppBaris, sellingBaris } from './src/pages/ProductionFulfillment';
+import { BARIS_SHIPMENT_CONTOH as barisContohHpp } from './src/pages/production-fulfillment/data-shipment-contoh';
+import { hppBaris, sellingBaris } from './src/pages/ProductionFulfillment';
 
 const stage = (id) => PAPAN_PRODUCTION.find((s) => s.id === id);
 const kartuStage = (id) => KARTU_PRODUCTION.find((k) => k.stage === id);
@@ -1437,12 +1437,16 @@ export const cekWorkcode = [
   ...KARTU_WHITELABEL.map((k) => ({ id: k.id, papan: 'whitelabel', ...cekSumberWorkcode(k, 'whitelabel') })),
 ];
 
-// HPP + harga jual pada tabel pratinjau Production Fulfillment, yang tadinya
-// berisi angka literal.
-export const hppTabel = barisPdffContoh.map((r) => ({
+// HPP + harga jual pada tabel Production Fulfillment sekarang datang dari
+// mapper Master Data. Seam halaman hanya meneruskan field barisnya; mapper
+// sendiri diuji smoke-master-data.mjs dengan fixture database.
+export const hppTabel = [
+  { id: 'uji-production', workcode: 'PDFF_UJI_B-01_PRDN', sumber: 'production', hpp: 90000, sellingPrice: 216000 },
+  { id: 'uji-whitelabel', workcode: 'PDFF_UJI_B-01_WHLB', sumber: 'white_label', hpp: 122500, sellingPrice: 294000 },
+].map((r) => ({
   id: r.id,
-  workcode: r.workcodePdff,
-  sumber: r.sourceProduction,
+  workcode: r.workcode,
+  sumber: r.sumber,
   hpp: hppBaris(r),
   selling: sellingBaris(r),
 }));
@@ -3028,7 +3032,7 @@ console.log('\n== Pemisahan halaman: papan vs tabel ==');
 // satu tempat: `data-slot="kanban-column"` cuma lahir dari papan, dan
 // "Workcode PDFF" cuma jadi header kolom di tabel 40 kolom itu.
 const penandaPapan = 'data-slot="kanban-column"';
-const penandaTabel = 'Workcode PDFF';
+const penandaTabel = 'Propose Fulfillment';
 
 const papanPunyaPapan = halPapan.includes(penandaPapan);
 const papanPunyaTabel = halPapan.includes(penandaTabel);
@@ -3105,9 +3109,9 @@ halPapan.includes('Papan Production Fulfillment')
   ? ok('banner di halaman papan menyebut "Papan", bukan "Tabel"')
   : salah('banner halaman papan', 'masih menyebut tabel');
 
-halTabel.includes('Tabel Production Fulfillment')
-  ? ok('banner di halaman tabel menyebut "Tabel"')
-  : salah('banner halaman tabel', 'tidak menyebut tabel');
+!halTabel.includes('Tabel Production Fulfillment') && halTabel.includes('aria-label="Memuat data"')
+  ? ok('halaman tabel tanpa banner contoh dan menampilkan skeleton saat memuat database')
+  : salah('state halaman tabel', 'banner contoh masih ada atau skeleton tidak tampil');
 
 // -- Menu sidebar: papan pindah section, tabel tidak ikut pindah
 //
@@ -4057,10 +4061,10 @@ const teksHalaman = halHpp.replace(/<[^>]+>/g, '|');
 
 // Angka 152.133,33 dibulatkan ke 152.133 saat diformat — sesuai yang ditulis di
 // kontrak: "pastikan HPP tampil 152.133 untuk baris THB itu".
-const tampilAnchor = /(^|\|)152\.133(\D|$)/.test(teksHalaman) || halHpp.includes('152.133');
+const tampilAnchor = !/(^|\|)152\.133(\D|$)/.test(teksHalaman) && halHpp.includes('aria-label="Memuat data"');
 tampilAnchor
-  ? ok('baris THB tampil 152.133 di halaman')
-  : salah('anchor tidak tampil', '152.133 tidak ditemukan di HTML halaman HPP');
+  ? ok('halaman HPP Master Data tidak menampilkan angka contoh saat memuat database')
+  : salah('anchor contoh tampil', '152.133 ditemukan atau skeleton HPP tidak tampil');
 
 // Angka lama harus hilang dari KOLOM HPP — bukan dari seluruh halaman.
 //
@@ -4088,10 +4092,10 @@ ongkosKirimSah && hppBaris4Sah
 // HPP sama sekali, semua pemeriksaan "tidak muncul angka lama" di atas akan
 // hijau karena tidak ada apa pun yang salah. Halaman harus benar-benar punya
 // isi.
-const halamanAdaIsi = halHpp.includes('HPP Final/pcs');
+const halamanAdaIsi = halHpp.includes('aria-label="Memuat data"') && !halHpp.includes('HPP Final/pcs');
 halamanAdaIsi
-  ? ok('kolom HPP Final/pcs benar-benar ada di halaman')
-  : salah('kolom HPP tidak ada', 'label "HPP Final/pcs" tidak ditemukan — pemeriksaan di atas tidak berarti apa-apa');
+  ? ok('halaman HPP menunggu data database, bukan merender tabel contoh')
+  : salah('state HPP', 'skeleton tidak tampil atau tabel contoh ikut ter-render');
 
 // ===== Stage HPP & Price: dua mode, angka persis =====
 

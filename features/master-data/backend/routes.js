@@ -7,12 +7,21 @@
 //   - lapisan material_batches yang masih tersisa (FIFO)
 //   - shipment + invoice lama (pengayaan White Label/HPP)
 //
-// Read-only dan tanpa DDL. Bukti berkas Progress, checklist Kunci, kota-negara
-// shipment, dan tanggal Finance Validate tidak dibuat-buat di sini karena
-// memang belum tersimpan sebagai field persisten.
+// Read-only dan tanpa DDL. Kota-negara shipment dan tanggal Finance
+// Validate tidak dibuat-buat di sini karena memang belum tersimpan sebagai
+// field persisten.
+//
+// Blok live-semua (poTransactions/files/hppSnapshots) ditambah 2026-12-17:
+// sumbernya tabel baru features/live-semua/sql/schema.sql. Selama DDL itu
+// belum dijalankan pemilik, bloknya array kosong + ddlBelumJalan: true dan
+// endpoint ini tetap 200 — Master Data lama tidak boleh ikut mati hanya
+// karena tabel barunya belum ada. poTransactions membawa source/id stabil
+// ('po-board:<card>:<item>') untuk dedupe terhadap transactions lama di
+// mapper frontend.
 const express = require('express');
 const db = require('../../../db');
 const { requireAuth } = require('../../../middleware/apiAuth');
+const { fetchLiveSemuaForMasterData } = require('../../live-semua/backend/queries');
 
 const router = express.Router();
 
@@ -154,6 +163,8 @@ router.get('/', requireAuth, async (req, res) => {
       invoicesByShipment.set(shipment_id, list);
     }
 
+    const liveSemua = await fetchLiveSemuaForMasterData(db);
+
     res.json({
       ok: true,
       data: {
@@ -167,6 +178,10 @@ router.get('/', requireAuth, async (req, res) => {
           ...shipment,
           invoices: invoicesByShipment.get(shipment.id) ?? [],
         })),
+        poTransactions: liveSemua.poTransactions,
+        files: liveSemua.files,
+        hppSnapshots: liveSemua.hppSnapshots,
+        ddlBelumJalan: liveSemua.ddlBelumJalan,
       },
     });
   } catch (error) {

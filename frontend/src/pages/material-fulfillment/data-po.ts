@@ -1,7 +1,10 @@
-// ===== Data contoh papan Material Fulfillment (pratinjau) =====
+// ===== Tipe & aturan papan Material Fulfillment =====
 //
-// Halaman ini BELUM tersambung ke database — ini pratinjau tampilan untuk
-// presentasi, sama seperti papan Production Fulfillment.
+// Halaman ini TERSAMBUNG ke database lewat lib/liveSemuaApi.ts. Konstanta
+// contoh di berkas ini (KARTU_PO, MASTER_MATERIAL) TIDAK lagi dipakai
+// halaman — keduanya tinggal sebagai fixture smoke test. Menampilkannya
+// sebagai fallback saat API gagal adalah berbohong soal stok/PO, jadi
+// halaman menampilkan error + Coba lagi, bukan contoh.
 //
 // Aturan yang dipegang di berkas ini, dan alasannya bukan kerapian:
 //
@@ -31,7 +34,11 @@ import type { PesanDiskusi } from '../production-fulfillment/data-kanban';
 export interface BarisItem {
   /** Kunci stabil baris. Baris boleh dihapus, jadi indeks tidak bisa dipakai. */
   key: number;
+  /** Id item di server (live-semua). Kosong = baris baru belum tersimpan. */
+  id?: string;
   materialId: number | null;
+  /** Id varian master bila variannya nyambung ke `raw_material_variants`. */
+  materialVariantId?: number | null;
   kode: string;
   nama: string;
   varian: string;
@@ -39,6 +46,16 @@ export interface BarisItem {
   qty: number;
   harga: number;
   foto: string | null;
+  /** Id berkas foto item di /api/live-semua/files. */
+  fotoFileId?: number | string | null;
+  /**
+   * Sudah datang (batch FIFO sudah masuk). Item arrived TERKUNCI: qty,
+   * harga, material, dan centangnya tidak bisa diubah lagi — backend
+   * menolaknya dengan 409, UI tidak menawarkan jalan ke sana.
+   */
+  datang?: boolean;
+  arrivedAt?: string | null;
+  stockBatchId?: string | number | null;
 }
 
 export interface KartuPo {
@@ -46,6 +63,8 @@ export interface KartuPo {
   /** Id stage — harus salah satu id di PAPAN_PO. */
   stage: string;
   noPo: string;
+  /** Id vendor master; nama tetap disimpan untuk tampilan/riwayat. */
+  vendorId?: number | null;
   vendor: string;
   kategori: string;
   jenis: string;
@@ -62,7 +81,9 @@ export interface KartuPo {
   catatan: string;
   items: BarisItem[];
   fotoNota: string | null;
+  fotoNotaFileId?: number | string | null;
   buktiBayar: string | null;
+  buktiBayarFileId?: number | string | null;
   /**
    * Diskusi kartu — tipe yang sama dengan Production Fulfillment, supaya
    * panel Discussion di kedua popup menampilkan gaya yang sama (bubble
@@ -168,8 +189,12 @@ export interface MasterMaterial {
   kode_bahan: string;
   nama: string;
   kategori: string;
+  /** Jenis material di master (`jenis` /api/materials), bila tercatat. */
+  jenis?: string;
   satuan: string;
   varian_list: string[];
+  /** Varian terstruktur dari /api/materials — sumber materialVariantId. */
+  variants?: { id: number; nama_varian: string }[];
   foto_path: string;
 }
 
@@ -267,8 +292,11 @@ export function cariMaterial(id: number | null): MasterMaterial | undefined {
  * saringan ini, baris bisa diisi material Berbeda kategori dan kolom
  * "Kategori" di atas jadi berbohong.
  */
-export function masterPerKategori(kategori: string): MasterMaterial[] {
-  return MASTER_MATERIAL.filter((m) => m.kategori === kategori);
+export function masterPerKategori(
+  kategori: string,
+  daftar: MasterMaterial[] = MASTER_MATERIAL
+): MasterMaterial[] {
+  return daftar.filter((m) => m.kategori === kategori);
 }
 
 // ===== Aritmetika =====
@@ -300,6 +328,8 @@ export function total(kartu: KartuPo): number {
  * benar: centangnya ikut hilang.
  */
 export function kunciItem(item: BarisItem): string {
+  // Item tersimpan punya id server — itu identitasnya, bukan material+varian.
+  if (item.id) return `item:${item.id}`;
   const dasar = String(item.materialId ?? `baru-${item.key}`);
   const varian = item.varian.trim().toLowerCase();
   return varian ? `${dasar}|${varian}` : dasar;
@@ -332,7 +362,9 @@ export function ringkasDatang(
 ): RingkasanDatang {
   const kunci = new Set(datang[kartuId] ?? []);
   const terisi = items.filter((b) => b.nama.trim() !== '');
-  const sudah = terisi.filter((b) => kunci.has(kunciItem(b))).length;
+  // `datang` di item adalah fakta server; peta kunci dipertahankan untuk
+  // pemanggil lama/smoke. Keduanya dibaca, tidak ada yang menebak.
+  const sudah = terisi.filter((b) => b.datang === true || kunci.has(kunciItem(b))).length;
   return {
     sudah,
     totalBaris: terisi.length,
@@ -658,4 +690,43 @@ export function bisaUnggah(stageId: string | undefined): boolean {
 
 export function bisaTandaiDatang(stageId: string | undefined): boolean {
   return stageId !== undefined && (STAGE_BOLEH_DATANG as readonly string[]).includes(stageId);
+}
+
+// ===== Item valid untuk gerbang PO =====
+//
+// Backend mewajibkan `material_id` di SETIAP item yang dikirim. Baris yang
+// baru ditambahkan lewat "Tambah Material" tapi belum diisi apa pun bukan
+// item — ia tidak boleh membuka gerbang Lanjut (dulu `items.length > 0`
+// cukup, jadi satu baris kosong membuat PO tanpa material bisa maju), dan
+// ia tidak boleh ikut terkirim ke server. Baris yang SUDAH diisi sebagian
+// (nama bebas tanpa master, qty 0, kode saja) juga bukan item valid:
+// gerbang tetap tertutup sampai baris itu dilengkapi atau dihapus, supaya
+// yang maju selalu persis yang tersimpan.
+
+/** Item yang sah dikirim & dihitung gerbang: nyambung master, bernama, qty > 0. */
+export function itemPoValid(item: BarisItem): boolean {
+  return item.materialId !== null && item.nama.trim() !== '' && item.qty > 0;
+}
+
+/** Baris tambah yang belum disentuh sama sekali — bukan item, dibuang saat simpan. */
+export function itemPoKosong(item: BarisItem): boolean {
+  return (
+    item.materialId === null &&
+    item.nama.trim() === '' &&
+    item.kode.trim() === '' &&
+    item.varian.trim() === '' &&
+    item.qty === 0 &&
+    item.harga === 0 &&
+    !item.foto &&
+    item.datang !== true
+  );
+}
+
+/**
+ * Gerbang Lanjut/Selesaikan PO: minimal satu item valid, dan tidak ada
+ * baris terisi yang tidak valid. Baris kosong murni tidak menghalangi —
+ * ia dibuang mapper sebelum PUT, jadi tidak pernah sampai ke server.
+ */
+export function bisaLanjutPo(items: BarisItem[]): boolean {
+  return items.some(itemPoValid) && items.every((b) => itemPoValid(b) || itemPoKosong(b));
 }

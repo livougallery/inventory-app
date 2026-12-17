@@ -11,9 +11,12 @@
 //
 // Aturan kejujuran yang dijaga di sini:
 //   - nilai yang belum tersimpan tetap kosong/null, tidak diganti contoh;
-//   - bukti berkas Progress dan checklist Kunci belum persisten, jadi kolom
-//     bukti terkait selalu null;
+//   - bukti berkas hanya dari metadata `files` backend (owner/store/jenis/
+//     kedatangan), tidak ditebak dari nama berkas;
 //   - harga FIFO hanya dari material_batches yang masih tersisa;
+//   - HPP kosong SELALU beralasan spesifik (`hppAlasan`): belum Register,
+//     BOM belum lengkap per warna/jenis, material belum terhubung, satuan
+//     tak sebanding, FIFO kurang (butuh vs tersedia), CMT kosong, pcs kosong;
 //   - pencocokan antar-sumber harus persis dan tidak ambigu. Kalau ambigu,
 //     field pinjaman dikosongkan daripada mengambil milik record lain.
 
@@ -106,11 +109,66 @@ export interface ShipmentApi {
   invoices: InvoiceShipmentApi[];
 }
 
+/**
+ * Satu item PO dari papan Material Fulfillment (atau PO lama) yang sudah
+ * diratakan backend. Bentuk field mengikuti transaksi PO lama, ditambah
+ * id penuh `po-board:<card>:<item>` sebagai identitas dedupe (item id saja
+ * bisa sama di dua kartu PO) dan `stage`/`status` supaya
+ * item yang belum datang tetap tampil dengan statusnya. Alias dibaca toleran
+ * karena papan dan tabel lama tidak memakai nama kolom yang sama persis.
+ */
+export interface PoTransactionApi {
+  [key: string]: unknown;
+  source?: string | null;
+  sumber?: string | null;
+  item_id?: number | string | null;
+  itemId?: number | string | null;
+  id?: number | string | null;
+  stage?: string | null;
+  status?: string | null;
+}
+
+/** Metadata satu berkas bukti persisten dari backend. */
+export interface FileApi {
+  id: number | string;
+  owner_type: string | null;
+  owner_id: string | number | null;
+  store: string | null;
+  jenis: string | null;
+  kedatangan_id: string | number | null;
+  nama: string | null;
+  mime: string | null;
+  ukuran: number | string | null;
+  url: string | null;
+  created_at: string | null;
+}
+
+/** Satu snapshot HPP tersimpan (riwayat), bentuk mentah backend. */
+export interface HppSnapshotApi {
+  id: number | string;
+  card_id: string | null;
+  sumber: string | null;
+  workcode: string | null;
+  design_code: string | null;
+  batch: string | null;
+  pcs: number | string | null;
+  hpp: number | string | null;
+  harga_jual: number | string | null;
+  detail: unknown;
+  created_at: string | null;
+}
+
 export interface SumberMasterApi {
   materials: MaterialMasterApi[];
   transactions: TransaksiMaterialApi[];
   batches: BatchMaterialApi[];
   shipments: ShipmentApi[];
+  /** Item PO papan + lama; opsional agar backend lama tetap terbaca. */
+  poTransactions?: PoTransactionApi[];
+  files?: FileApi[];
+  hppSnapshots?: HppSnapshotApi[];
+  /** True bila tabel snapshot/berkas belum dibuat (DDL belum dijalankan). */
+  ddlBelumJalan?: boolean;
 }
 
 export interface KartuMasterData {
@@ -146,6 +204,10 @@ export interface BarisMaterial {
   proofOfInvoice: string | null;
   mutasiSs: string | null;
   financeValidation: string;
+  /** Stage papan PO / status PO lama; kosong untuk baris master. */
+  status: string;
+  /** Asal baris: 'board' | 'po_lama' | 'master' (atau source backend). */
+  sumber: string;
 }
 
 export interface BarisProduct {
@@ -211,10 +273,16 @@ export interface BarisPdff {
   proofUploadEcommerce: string | null;
   jumlahUploadPos: number | null;
   uploadPos: string | null;
+  /** SS mutasi rekening Finance Validate (`bukti-mutasi-rekening`). */
+  buktiMutasiRekening: string | null;
   financeValidateProducts: string;
   financeValidateLogistics: string;
   hpp: number | null;
   sellingPrice: number | null;
+  /** Alasan spesifik HPP kosong; [] bila terhitung. */
+  hppAlasan: string[];
+  /** Rincian perhitungan bila bisa disusun, walau HPP-nya tertahan. */
+  hppDetail: DetailHpp | null;
 }
 
 export interface BarisHpp {
@@ -241,6 +309,7 @@ export interface BarisHpp {
   kurs: number | null;
   gramPerPcs: number | null;
   hpp: number | null;
+  hppAlasan: string[];
 }
 
 export interface BarisBarangDatang {
@@ -281,6 +350,58 @@ export interface BarisBom {
   fifoPricePerUnit: number | null;
   totalUsage: number;
   totalCost: number | null;
+  /** Masalah baris ini (belum terhubung/satuan/FIFO kurang); [] bila beres. */
+  hppAlasan: string[];
+  /** Sisa lapisan FIFO material ini saat kartu diproses; null bila tak terhubung. */
+  fifoTersedia: number | null;
+}
+
+/** Satu baris rincian perhitungan HPP (detail snapshot memakai bentuk ini). */
+export interface BarisDetailHpp {
+  komponen: string;
+  keterangan: string;
+  kebutuhan: number | null;
+  satuan: string;
+  harga: number | null;
+  biaya: number | null;
+}
+
+export interface DetailHpp {
+  baris: BarisDetailHpp[];
+  /** Null bila ada komponen belum berharga — bukan jumlah sebagian. */
+  totalBiaya: number | null;
+  pcs: number;
+}
+
+/** HPP satu kartu live — sumber baris Report HPP & Harga Jual. */
+export interface BarisHppKartu {
+  id: string;
+  sumber: 'production' | 'white_label';
+  kartu: KartuPdff;
+  workcode: string;
+  designCode: string;
+  produk: string;
+  batch: string;
+  pcs: number;
+  hpp: number | null;
+  hargaJual: number | null;
+  hppAlasan: string[];
+  detail: DetailHpp | null;
+}
+
+/** Snapshot HPP ternormalisasi untuk riwayat Report. */
+export interface SnapshotHpp {
+  id: string;
+  cardId: string;
+  sumber: string;
+  workcode: string;
+  designCode: string;
+  batch: string;
+  pcs: number;
+  hpp: number;
+  hargaJual: number | null;
+  detail: DetailHpp | null;
+  createdAt: string;
 }
 
 export interface HasilMasterData {
@@ -291,7 +412,28 @@ export interface HasilMasterData {
   hpp: BarisHpp[];
   barangDatang: BarisBarangDatang[];
   bomHpp: BarisBom[];
+  kartuHpp: BarisHppKartu[];
+  hppSnapshots: SnapshotHpp[];
+  ddlBelumJalan: boolean;
 }
+
+/** Empat belas jenis BOM yang wajib diputuskan per warna (keputusan 2026-10-30). */
+export const JENIS_BOM_WAJIB = [
+  'roll',
+  'ecer',
+  'benang jahit',
+  'benang obras',
+  'hak kait',
+  'kancing',
+  'resleting',
+  'label',
+  'karet',
+  'renda',
+  'pita',
+  'kain keras',
+  'kain furing',
+  'kain pelapis',
+] as const;
 
 // ===== Helper kecil =====
 
@@ -345,9 +487,126 @@ function kategoriVendorSlug(sumber: 'production' | 'white_label', nilai: unknown
 }
 
 function fotoUrl(path: string | null | undefined): string | null {
-  const url = urlUnggahan(path);
-  return url || null;
+  const nilai = teks(path);
+  if (!nilai) return null;
+  // Metadata files mengirim url siap pakai; kolom lama mengirim nama berkas.
+  if (/^https?:\/\//i.test(nilai) || nilai.startsWith('/')) return nilai;
+  return urlUnggahan(nilai) || null;
 }
+
+// ===== Indeks berkas bukti (files) =====
+//
+// Satu berkas dikenali dari owner_type + owner_id PERSIS (fulfillment +
+// id kartu, atau po + id kartu PO), jenis bukti, dan — untuk Receive —
+// kedatangannya. Workcode, kode shipment, id item, dan nama berkas BUKAN
+// owner: mencocokkannya membuat bukti kartu/PO lain tampil di baris ini
+// hanya karena kodenya kebetulan sama. Jenis dinormalisasi tanpa pemisah
+// supaya 'kalkulasi-hpp' dan 'kalkulasiHpp' tetap satu bukti; `store`
+// tidak ikut dicocokkan (store adalah kelompok, bukan jenis bukti).
+// Alias per kolom ditulis eksplisit di pemanggil: menebak dari substring
+// akan membuat 'invoiceProduct' ikut tertangkap kolom
+// 'proofPaymentProduct'.
+
+const kunciBerkas = (nilai: unknown): string =>
+  teks(nilai).toLowerCase().replace(/[^a-z0-9]/g, '');
+
+export type OwnerBerkasMaster = 'fulfillment' | 'po';
+
+export interface IndeksBerkas {
+  cari: (
+    ownerType: OwnerBerkasMaster,
+    ownerId: string | number | null | undefined,
+    aliasJenis: string[],
+    opsi?: {
+      kedatanganId?: string | number | (string | number | null | undefined)[] | null;
+      bolehTanpaKedatangan?: boolean;
+    },
+  ) => string | null;
+}
+
+export function indeksBerkas(files: FileApi[] | undefined): IndeksBerkas {
+  const urut = [...(files ?? [])]
+    .filter((f) => teks(f.url))
+    .sort(
+      (a, b) =>
+        teks(a.created_at).localeCompare(teks(b.created_at)) ||
+        String(a.id).localeCompare(String(b.id)),
+    );
+  return {
+    cari(ownerType, ownerId, aliasJenis, opsi) {
+      const owner = String(ownerId ?? '').trim();
+      if (!owner) return null;
+      const alias = new Set(aliasJenis.map(kunciBerkas));
+      const cocok = urut.filter(
+        (f) =>
+          teks(f.owner_type) === ownerType &&
+          String(f.owner_id ?? '').trim() === owner &&
+          alias.has(kunciBerkas(f.jenis)),
+      );
+      if (cocok.length === 0) return null;
+      const kedatanganMentah = opsi?.kedatanganId;
+      const kedatanganIds = (Array.isArray(kedatanganMentah)
+        ? kedatanganMentah
+        : [kedatanganMentah]
+      )
+        .map((v) => String(v ?? '').trim())
+        .filter(Boolean);
+      if (kedatanganIds.length > 0) {
+        const persis = cocok.filter((f) =>
+          kedatanganIds.includes(String(f.kedatangan_id ?? '').trim()),
+        );
+        if (persis.length > 0) return fotoUrl(persis[persis.length - 1].url);
+        if (!opsi?.bolehTanpaKedatangan) return null;
+        const tanpa = cocok.filter((f) => String(f.kedatangan_id ?? '').trim() === '');
+        return tanpa.length > 0 ? fotoUrl(tanpa[tanpa.length - 1].url) : null;
+      }
+      return fotoUrl(cocok[cocok.length - 1].url);
+    },
+  };
+}
+
+/** Alias jenis bukti per kolom — satu kamus untuk semua tabel. */
+export const ALIAS_BUKTI = {
+  proofRegisterPlanPdff: [
+    'proofRegisterPlanPdff',
+    'proof-register-plan-pdff',
+    'registerPlan',
+    'register-plan',
+    'registerPlanPdff',
+    'register-plan-pdff',
+    'proofRegisterPlan',
+  ],
+  suratJalan: ['suratJalan', 'surat-jalan'],
+  buktiTerima: ['buktiTerima', 'bukti-terima'],
+  buktiCuttingVendor: ['buktiCuttingVendor', 'laporanPotong', 'laporan-potong', 'buktiCutting'],
+  registerCuttingPdff: ['registerCuttingPdff', 'registerCutting', 'register-cutting'],
+  invoiceLogistic: ['invoiceLogistic', 'buktiInvoiceLogistic', 'notaLogistic', 'proofNotaLogistic'],
+  proofPaymentLogistic: ['proofPaymentLogistic', 'buktiPembayaranLogistic', 'paymentLogistic'],
+  invoiceProduct: ['invoiceProduct', 'buktiInvoiceProduct', 'notaProduct', 'proofNotaProduct'],
+  proofPaymentProduct: ['proofPaymentProduct', 'buktiPembayaranProduct', 'paymentProduct'],
+  proofReimburse: ['proofReimburse', 'buktiReimburse', 'reimburse'],
+  proofKalkulasiHpp: ['proofKalkulasiHpp', 'kalkulasiHpp', 'kalkulasi-hpp', 'buktiKalkulasiHpp'],
+  proofKalkulasiSellingPrice: [
+    'proofKalkulasiSellingPrice',
+    'kalkulasiSellingPrice',
+    'kalkulasi-selling-price',
+    'buktiKalkulasiSellingPrice',
+  ],
+  proofUploadEcommerce: ['proofUploadEcommerce', 'uploadEcommerce', 'proof-upload-ecommerce'],
+  uploadPos: ['uploadPos', 'upload-pos', 'proofUploadPos'],
+  registerStockToPdff: ['registerStockToPdff', 'registerStock', 'ssRegisterStock'],
+  notaPo: ['nota', 'notaPo', 'fotoNota', 'invoice', 'proofOfInvoice', 'buktiNota', 'nota-po'],
+  mutasiPo: [
+    'mutasi',
+    'mutasiSs',
+    'ssMutasi',
+    'buktiMutasi',
+    'mutasi-ss',
+    'buktiBayar',
+    'bukti-mutasi-rekening',
+  ],
+  buktiMutasiRekening: ['bukti-mutasi-rekening', 'buktiMutasiRekening', 'mutasiRekening'],
+} as const;
 
 function produkRegisterUntukKartu(
   register: ProdukApi[],
@@ -378,8 +637,17 @@ function produkRegisterUntukKartu(
 
 // ===== Material =====
 
+const ambil = (row: Record<string, unknown>, kunci: string[]): unknown => {
+  for (const k of kunci) {
+    const v = row[k];
+    if (v !== undefined && v !== null && v !== '') return v;
+  }
+  return null;
+};
+
 function petakanMaterial(master: SumberMasterApi): BarisMaterial[] {
-  const transaksi: BarisMaterial[] = master.transactions.map((t) => ({
+  const berkas = indeksBerkas(master.files);
+  const dariTransaksi = (t: TransaksiMaterialApi): BarisMaterial => ({
     id: `po-item-${t.id}`,
     tanggal: tanggal(t.tanggal),
     kategori: kategoriMaterial(t.kategori),
@@ -395,16 +663,135 @@ function petakanMaterial(master: SumberMasterApi): BarisMaterial[] {
     pic: teks(t.pic),
     flowTransaction: flowSlug(t.flow_transaction),
     lokasi: teks(t.lokasi),
-    proofOfInvoice: fotoUrl(t.proof_of_invoice_path),
-    // Belum ada field persisten untuk screenshot mutasi PO.
-    mutasiSs: null,
+    proofOfInvoice:
+      fotoUrl(t.proof_of_invoice_path) ??
+      berkas.cari('po', t.purchase_order_id, [...ALIAS_BUKTI.notaPo]),
+    mutasiSs: berkas.cari('po', t.purchase_order_id, [...ALIAS_BUKTI.mutasiPo]),
     financeValidation:
       t.status === 'validated' || t.status === 'received' ? tanggal(t.finance_validation) : '',
-  }));
+    status: teks(t.status),
+    sumber: 'po_lama',
+  });
 
+  // Dedupe PO lama vs board memakai id PENUH board
+  // (`po-board:<card>:<item>`): item id yang sama di dua kartu PO adalah
+  // dua item berbeda, dan item board yang id angkanya kebetulan sama
+  // dengan transaksi lama bukan item yang sama. Entri poTransactions
+  // bersumber lama yang id-nya sama dengan transaksi lama adalah item
+  // yang sama dari dua jalur, jadi tidak ditampilkan dua kali.
+  //
+  // Item board tampil walau belum datang — stage-nya yang menjelaskan,
+  // bukan ketiadaannya — tetapi item yang BELUM datang tidak menutupi
+  // baris stok master material/variannya: stok yang ada sekarang tetap
+  // harus terlihat di samping pesanan yang belum tiba. Hanya item yang
+  // sudah datang (datang/arrived_at/stock_batch_id) yang menutupi baris
+  // master, sama seperti transaksi lama.
+  const kunciTerlihat = new Set<string>();
+  const idLama = new Set(master.transactions.map((t) => String(t.id)));
+  const transaksi: BarisMaterial[] = master.transactions.map((t) => {
+    kunciTerlihat.add(`po_lama|${t.id}`);
+    return dariTransaksi(t);
+  });
   const terCover = new Set(
     master.transactions.map((t) => `${t.raw_material_id}|${t.raw_material_variant_id ?? ''}`),
   );
+
+  for (const mentah of master.poTransactions ?? []) {
+    const row = mentah as Record<string, unknown>;
+    const source = teks(ambil(row, ['source', 'sumber'])) || 'board';
+    const idPenuh = teks(ambil(row, ['id']));
+    const bagianBoard = idPenuh.startsWith('po-board:')
+      ? idPenuh.split(':')
+      : null;
+    const cardId =
+      ambil(row, ['card_id', 'cardId']) ??
+      (bagianBoard && bagianBoard.length >= 3
+        ? bagianBoard.slice(1, -1).join(':')
+        : null);
+    const itemId =
+      ambil(row, ['item_id', 'itemId']) ??
+      (bagianBoard && bagianBoard.length >= 3
+        ? bagianBoard[bagianBoard.length - 1]
+        : ambil(row, ['id']));
+    const dariBoard =
+      bagianBoard !== null || /^(po-board|board)$/i.test(source);
+    const identitas = dariBoard
+      ? bagianBoard
+        ? idPenuh
+        : cardId !== null && itemId !== null
+          ? `po-board:${cardId}:${itemId}`
+          : itemId !== null
+            ? `po-board::${itemId}`
+            : null
+      : itemId !== null
+        ? `${source}|${itemId}`
+        : null;
+    if (identitas !== null && kunciTerlihat.has(identitas)) continue;
+    const sumberLama = /lama|legacy|database/i.test(source);
+    if (
+      sumberLama &&
+      ((itemId !== null && idLama.has(String(itemId))) ||
+        (idPenuh !== '' && idLama.has(idPenuh)))
+    ) {
+      continue;
+    }
+    if (identitas !== null) kunciTerlihat.add(identitas);
+
+    const rawMaterialId = ambil(row, ['raw_material_id', 'rawMaterialId', 'material_id']);
+    const rawVariantId = ambil(row, [
+      'raw_material_variant_id',
+      'rawMaterialVariantId',
+      'material_variant_id',
+      'variant_id',
+    ]);
+    const sudahDatang =
+      row.datang === true ||
+      teks(row.datang) === 'true' ||
+      teks(ambil(row, ['arrived_at', 'arrivedAt'])) !== '' ||
+      ambil(row, ['stock_batch_id', 'stockBatchId']) !== null;
+    if (rawMaterialId !== null && (sudahDatang || sumberLama)) {
+      terCover.add(`${rawMaterialId}|${rawVariantId ?? ''}`);
+    }
+    const workcode = teks(ambil(row, ['workcode', 'kode', 'po_code', 'kode_po']));
+    transaksi.push({
+      id: identitas ?? `po-${source}-${transaksi.length}`,
+      tanggal: tanggal(ambil(row, ['tanggal', 'date', 'date_request', 'created_at', 'tgl_po'])),
+      kategori: kategoriMaterial(ambil(row, ['kategori', 'category', 'tipe'])),
+      workcode,
+      jenis: teks(ambil(row, ['jenis', 'type'])),
+      nama: teks(ambil(row, ['nama', 'nama_material', 'material', 'name'])),
+      foto: fotoUrl(teks(ambil(row, ['foto_url', 'foto_path', 'foto'])) || null),
+      variasi: teks(ambil(row, ['variasi', 'varian', 'variant'])),
+      hargaPerUnit: angka(ambil(row, ['harga_per_unit', 'harga', 'price', 'harga_satuan'])),
+      qty: angkaAtauNol(ambil(row, ['qty', 'jumlah', 'quantity'])),
+      unit: teks(ambil(row, ['unit', 'satuan'])),
+      supplier: teks(ambil(row, ['supplier', 'vendor', 'nama_vendor'])),
+      pic: teks(ambil(row, ['pic'])),
+      flowTransaction: flowSlug(ambil(row, ['flow_transaction', 'flowTransaction', 'flow'])),
+      lokasi: teks(ambil(row, ['lokasi', 'location'])),
+      proofOfInvoice:
+        fotoUrl(
+          teks(ambil(row, ['foto_nota_url', 'proof_of_invoice_path', 'nota_path', 'nota'])) ||
+            null,
+        ) ??
+        berkas.cari(
+          'po',
+          cardId as string | number | null,
+          [...ALIAS_BUKTI.notaPo],
+        ),
+      mutasiSs:
+        fotoUrl(teks(ambil(row, ['bukti_bayar_url'])) || null) ??
+        berkas.cari(
+          'po',
+          cardId as string | number | null,
+          [...ALIAS_BUKTI.mutasiPo],
+        ),
+      financeValidation: tanggal(ambil(row, ['finance_validation', 'financeValidation'])),
+      status: teks(ambil(row, ['stage', 'status', 'status_po'])),
+      sumber: source,
+    });
+  }
+
   const masterRows: BarisMaterial[] = [];
 
   for (const material of master.materials) {
@@ -434,6 +821,8 @@ function petakanMaterial(master: SumberMasterApi): BarisMaterial[] {
         proofOfInvoice: null,
         mutasiSs: null,
         financeValidation: '',
+        status: '',
+        sumber: 'master',
       });
     }
   }
@@ -583,6 +972,7 @@ function petakanWhitelabel(
   sumber: SumberMasterData,
   konteks: KonteksShipment,
 ): BarisWhitelabel[] {
+  const berkas = indeksBerkas(sumber.master.files);
   const rows: BarisWhitelabel[] = sumber.whitelabel.map(({ kartu }) => {
     const shipment = konteks.shipmentUntukKartu.get(kartu.id);
     return {
@@ -594,8 +984,8 @@ function petakanWhitelabel(
       logisticName: teks(shipment?.freight_forwarder),
       noInvoiceLogistic: teks(shipment?.no_invoice_logistic),
       dateInvoiceLogistic: tanggal(kartu.tahapAkhir?.dateInvoiceLogistic),
-      invoiceLogistic: null,
-      proofPaymentLogistic: null,
+      invoiceLogistic: berkas.cari('fulfillment', kartu.id, [...ALIAS_BUKTI.invoiceLogistic]),
+      proofPaymentLogistic: berkas.cari('fulfillment', kartu.id, [...ALIAS_BUKTI.proofPaymentLogistic]),
       workcodePdff: kartu.workcode,
     };
   });
@@ -609,8 +999,8 @@ function petakanWhitelabel(
       logisticName: teks(shipment.freight_forwarder),
       noInvoiceLogistic: teks(shipment.no_invoice_logistic),
       dateInvoiceLogistic: '',
-      invoiceLogistic: null,
-      proofPaymentLogistic: null,
+      invoiceLogistic: null, // shipment lama tanpa kartu: kode shipment bukan owner berkas
+      proofPaymentLogistic: null, // shipment lama tanpa kartu: kode shipment bukan owner berkas
       workcodePdff: '',
     });
   }
@@ -650,8 +1040,19 @@ function hitungHppWhiteLabel(
   return actualProduct / totalPcsShipment + actualLogistic / totalPcsShipment;
 }
 
-function petakanHpp(sumber: SumberMasterData, konteks: KonteksShipment): BarisHpp[] {
+interface HasilHppWhiteLabelKartu {
+  hpp: number | null;
+  alasan: string[];
+  detail: DetailHpp | null;
+}
+
+function petakanHpp(
+  sumber: SumberMasterData,
+  konteks: KonteksShipment,
+): { rows: BarisHpp[]; perKartu: Map<string, HasilHppWhiteLabelKartu> } {
+  const berkas = indeksBerkas(sumber.master.files);
   const rows: BarisHpp[] = [];
+  const perKartu = new Map<string, HasilHppWhiteLabelKartu>();
 
   for (const { kartu } of sumber.whitelabel) {
     const shipment = konteks.shipmentUntukKartu.get(kartu.id);
@@ -678,6 +1079,49 @@ function petakanHpp(sumber: SumberMasterData, konteks: KonteksShipment): BarisHp
             ? actualProduct / kurs
             : null;
 
+    const alasan: string[] = [];
+    if (pcsKartu <= 0) alasan.push('Pcs kartu kosong (0) — HPP White Label tidak bisa dibagi.');
+    if (actualProduct === null)
+      alasan.push('Total payment product belum diisi di Invoice Product.');
+    if (actualLogistic === null)
+      alasan.push('Total payment logistic belum diisi di Invoice Logistic.');
+    const hppKartu =
+      alasan.length === 0
+        ? hitungHppWhiteLabel(actualProduct, actualLogistic, pcsKartu)
+        : null;
+    perKartu.set(kartu.id, {
+      hpp: hppKartu,
+      alasan,
+      detail: {
+        baris: [
+          {
+            komponen: 'Pembelian produk',
+            keterangan: 'Total payment product (actual IDR)',
+            kebutuhan: null,
+            satuan: '',
+            harga: null,
+            biaya: actualProduct,
+          },
+          {
+            komponen: 'Ongkos kirim',
+            keterangan:
+              angka(kartu.tahapAkhir?.totalPaymentLogistic) !== null
+                ? 'Total payment logistic (actual IDR)'
+                : 'Dari shipment lama (harga/kg × total kg)',
+            kebutuhan: null,
+            satuan: '',
+            harga: null,
+            biaya: actualLogistic,
+          },
+        ],
+        totalBiaya:
+          actualProduct !== null && actualLogistic !== null
+            ? actualProduct + actualLogistic
+            : null,
+        pcs: pcsKartu,
+      },
+    });
+
     rows.push({
       id: `wl-card-${kartu.id}`,
       codeShipment: teks(kartu.tahapAkhir?.kodeShipmentLivou),
@@ -686,15 +1130,15 @@ function petakanHpp(sumber: SumberMasterData, konteks: KonteksShipment): BarisHp
       totalKg,
       totalPaymentLogistic: actualLogistic,
       actualIdrPaidLogistic: actualLogistic,
-      proofNotaLogistic: null,
-      proofPaymentLogistic: null,
+      proofNotaLogistic: berkas.cari('fulfillment', kartu.id, [...ALIAS_BUKTI.invoiceLogistic]),
+      proofPaymentLogistic: berkas.cari('fulfillment', kartu.id, [...ALIAS_BUKTI.proofPaymentLogistic]),
       namaSupplier: kartu.namaVendor || teks(invoice?.nama_supplier),
       totalPcs: totalPcsShipment,
       totalPrice,
       actualIdrPaidProduct: actualProduct,
       skuSupplier: teks(invoice?.sku_supplier),
-      proofNotaProduct: null,
-      proofPaymentProduct: null,
+      proofNotaProduct: berkas.cari('fulfillment', kartu.id, [...ALIAS_BUKTI.invoiceProduct]),
+      proofPaymentProduct: berkas.cari('fulfillment', kartu.id, [...ALIAS_BUKTI.proofPaymentProduct]),
       workcodePdff: kartu.workcode,
       namaProduct: kartu.productName,
       pcs: pcsKartu > 0 ? pcsKartu : angkaPositif(invoice?.qty),
@@ -703,7 +1147,8 @@ function petakanHpp(sumber: SumberMasterData, konteks: KonteksShipment): BarisHp
         (totalPrice !== null && pcsKartu > 0 ? totalPrice / pcsKartu : null),
       kurs,
       gramPerPcs: angkaPositif(invoice?.gram_per_pcs),
-      hpp: hitungHppWhiteLabel(actualProduct, actualLogistic, totalPcsShipment),
+      hpp: hppKartu,
+      hppAlasan: alasan,
     });
   }
 
@@ -721,6 +1166,10 @@ function petakanHpp(sumber: SumberMasterData, konteks: KonteksShipment): BarisHp
     const kursUnik = unikTeks(shipment.invoices.map((i) => String(i.kurs ?? '')));
     const invoiceTunggal = shipment.invoices.length === 1 ? shipment.invoices[0] : undefined;
 
+    const alasanShipment: string[] = [];
+    if (!totalPcsShipment) alasanShipment.push('Total pcs shipment kosong (0) — HPP tidak bisa dibagi.');
+    if (actualProduct === null) alasanShipment.push('Total payment product shipment belum tercatat.');
+    if (actualLogistic === null) alasanShipment.push('Total payment logistic shipment belum tercatat.');
     rows.push({
       id: `shipment-${shipment.id}`,
       codeShipment: teks(shipment.kode_shipment),
@@ -729,8 +1178,8 @@ function petakanHpp(sumber: SumberMasterData, konteks: KonteksShipment): BarisHp
       totalKg,
       totalPaymentLogistic: actualLogistic,
       actualIdrPaidLogistic: actualLogistic,
-      proofNotaLogistic: null,
-      proofPaymentLogistic: null,
+      proofNotaLogistic: null, // shipment lama tanpa kartu: kode shipment bukan owner berkas
+      proofPaymentLogistic: null, // shipment lama tanpa kartu: kode shipment bukan owner berkas
       namaSupplier: gabungUnik(shipment.invoices.map((i) => i.nama_supplier)),
       totalPcs: totalPcsShipment,
       totalPrice:
@@ -742,36 +1191,60 @@ function petakanHpp(sumber: SumberMasterData, konteks: KonteksShipment): BarisHp
           : null,
       actualIdrPaidProduct: actualProduct,
       skuSupplier: gabungUnik(shipment.invoices.map((i) => i.sku_supplier)),
-      proofNotaProduct: null,
-      proofPaymentProduct: null,
+      proofNotaProduct: null, // shipment lama tanpa kartu: kode shipment bukan owner berkas
+      proofPaymentProduct: null, // shipment lama tanpa kartu: kode shipment bukan owner berkas
       workcodePdff: '',
       namaProduct: gabungUnik(shipment.invoices.map((i) => i.nama_product)),
       pcs: totalPcsShipment,
       pricePerPcs: angka(invoiceTunggal?.harga_per_pcs),
       kurs: kursUnik.length === 1 ? angka(kursUnik[0]) : null,
       gramPerPcs: angkaPositif(invoiceTunggal?.gram_per_pcs),
-      hpp: hitungHppWhiteLabel(actualProduct, actualLogistic, totalPcsShipment),
+      hpp:
+        alasanShipment.length === 0
+          ? hitungHppWhiteLabel(actualProduct, actualLogistic, totalPcsShipment)
+          : null,
+      hppAlasan: alasanShipment,
     });
   }
 
-  return rows.sort(
+  rows.sort(
     (a, b) =>
       a.namaProduct.localeCompare(b.namaProduct, 'id') ||
       a.codeShipment.localeCompare(b.codeShipment) ||
       a.id.localeCompare(b.id),
   );
+  return { rows, perKartu };
 }
 
 // ===== BOM + HPP Production =====
+//
+// HPP Production hanya terhitung bila SEMUA gerbangnya lolos, dan setiap
+// gerbang yang gagal menyebut dirinya di `hppAlasan`:
+//   produk terdaftar di Register (tidak ambigu) → BOM 14 jenis diputuskan
+//   per warna/ukuran kartu → material terhubung ke master → satuan sebanding
+//   → lapisan FIFO cukup (butuh vs tersedia) → CMT terisi → pcs > 0.
+// Benang wajib diputuskan di BOM tetapi biayanya tidak masuk HPP (ketentuan
+// pemilik), jadi FIFO benang yang kurang tidak menahan angka HPP.
+//
+// Alokasi FIFO TRANSAKSIONAL per kartu: kartu yang tertahan (BOM/CMT/pcs/
+// material/satuan/FIFO) tidak mengonsumsi lapisan untuk kartu berikutnya —
+// simulasinya dibuang, hanya kartu terhitung yang meng-commit lapisan.
+// Lapisan berharga 0/kosong berarti harga FIFO belum tercatat, bukan bahan
+// gratis: kartu tertahan dengan alasan itu, dan lapisan sesudahnya tidak
+// boleh dilompati begitu saja (itu melanggar urutan FIFO).
 
 interface LapisanFifo {
   qty: number;
-  harga: number;
+  /** Null = harga lapisan belum tercatat (0/kosong di database). */
+  harga: number | null;
 }
 
 interface HasilFifo {
   harga: number | null;
   biaya: number | null;
+  tersedia: number;
+  /** Lapisan yang dibutuhkan ada qty-nya, tetapi harganya belum tercatat. */
+  hargaBelumAda: boolean;
 }
 
 function alokasiFifo(
@@ -779,8 +1252,26 @@ function alokasiFifo(
   materialId: number | null,
   usage: number,
 ): HasilFifo {
-  if (materialId === null || usage <= 0) return { harga: null, biaya: null };
+  if (materialId === null || usage <= 0) {
+    return { harga: null, biaya: null, tersedia: 0, hargaBelumAda: false };
+  }
   const layers = lapisan.get(materialId) ?? [];
+  const tersedia = layers.reduce((total, layer) => total + layer.qty, 0);
+  // Cek cukup + berharga DULU sebelum mengonsumsi apa pun: item yang gagal
+  // tidak boleh menghabiskan lapisan, dan lapisan tanpa harga tidak boleh
+  // dilompati ke lapisan berharga yang lebih muda.
+  if (tersedia + 1e-9 < usage) {
+    return { harga: null, biaya: null, tersedia, hargaBelumAda: false };
+  }
+  let sisaCek = usage;
+  for (const layer of layers) {
+    if (sisaCek <= 0) break;
+    if (layer.qty <= 0) continue;
+    if (layer.harga === null || layer.harga <= 0) {
+      return { harga: null, biaya: null, tersedia, hargaBelumAda: true };
+    }
+    sisaCek -= Math.min(layer.qty, sisaCek);
+  }
   let sisa = usage;
   let biaya = 0;
   for (const layer of layers) {
@@ -789,10 +1280,9 @@ function alokasiFifo(
     if (dipakai <= 0) continue;
     layer.qty -= dipakai;
     sisa -= dipakai;
-    biaya += dipakai * layer.harga;
+    biaya += dipakai * (layer.harga as number);
   }
-  if (sisa > 1e-9) return { harga: null, biaya: null };
-  return { harga: biaya / usage, biaya };
+  return { harga: biaya / usage, biaya, tersedia, hargaBelumAda: false };
 }
 
 interface BahanBom {
@@ -808,6 +1298,8 @@ interface BahanBom {
   appliesTo: string;
   jumlahVarian: number;
   usage: number;
+  /** Masalah penghubung/satuan baris ini, sebelum FIFO dinilai. */
+  masalah: string[];
 }
 
 function scopeDariVarian(
@@ -822,6 +1314,9 @@ function scopeDariVarian(
   if (ukuran.length === 1) return { scope: 'selected', appliesTo: ukuran[0] };
   return { scope: 'selected', appliesTo: [...warna, ...ukuran].join(', ') };
 }
+
+const fmtAngka = (n: number): string =>
+  n.toLocaleString('id-ID', { maximumFractionDigits: 2 });
 
 function bahanDariRegister(
   kartu: KartuPdff,
@@ -880,14 +1375,23 @@ function bahanDariRegister(
   return [...grup.values()].map((item) => {
     const material = materialPerId.get(item.materialId);
     const scope = scopeDariVarian(kartu, item.varian);
-    const satuanCocok =
-      !material || !item.satuan || normal(material.satuan) === normal(item.satuan);
+    const nama = teks(material?.nama) || item.nama || `Material #${item.materialId}`;
+    const masalah: string[] = [];
+    if (!material) {
+      masalah.push(
+        `Material BOM "${nama}" (id ${item.materialId}) tidak ditemukan di master — belum terhubung.`,
+      );
+    } else if (item.satuan && normal(material.satuan) !== normal(item.satuan)) {
+      masalah.push(
+        `Satuan BOM "${nama}" (${item.satuan}) tidak sebanding dengan satuan master (${material.satuan}).`,
+      );
+    }
     return {
-      materialId: satuanCocok ? item.materialId : null,
+      materialId: masalah.length === 0 ? item.materialId : null,
       kategori: kategoriMaterial(material?.tipe ?? item.tipe),
       kodeMaterial: teks(material?.kode_bahan),
       jenisMaterial: teks(material?.jenis) || item.jenis,
-      namaMaterial: teks(material?.nama) || item.nama,
+      namaMaterial: nama,
       variasiMaterial: '',
       qtyPerUnit: item.qty,
       unit: item.satuan || teks(material?.satuan),
@@ -895,6 +1399,7 @@ function bahanDariRegister(
       appliesTo: scope.appliesTo,
       jumlahVarian: item.varian.length,
       usage: item.varian.reduce((total, varian) => total + item.qty * varian.qty, 0),
+      masalah,
     };
   });
 }
@@ -902,9 +1407,10 @@ function bahanDariRegister(
 function materialDariNama(
   materials: MaterialMasterApi[],
   nama: string,
-): MaterialMasterApi | undefined {
+): { material?: MaterialMasterApi; ambigu: boolean } {
   const cocok = materials.filter((material) => normal(material.nama) === normal(nama));
-  return cocok.length === 1 ? cocok[0] : undefined;
+  if (cocok.length === 1) return { material: cocok[0], ambigu: false };
+  return { ambigu: cocok.length > 1 };
 }
 
 function bahanDariSnapshot(
@@ -913,6 +1419,38 @@ function bahanDariSnapshot(
 ): BahanBom[] {
   const rows: BahanBom[] = [];
   const semuaVarian = barisVarian(kartu);
+  const masalahSnapshot = (
+    nama: string,
+    satuan: string,
+    jenisLabel: string,
+  ): { materialId: number | null; material?: MaterialMasterApi; masalah: string[] } => {
+    const { material, ambigu } = materialDariNama(materials, nama);
+    if (ambigu) {
+      return {
+        materialId: null,
+        masalah: [
+          `${jenisLabel} "${nama}" cocok ke lebih dari satu material master — ambigu, belum terhubung.`,
+        ],
+      };
+    }
+    if (!material) {
+      return {
+        materialId: null,
+        masalah: [`${jenisLabel} "${nama}" belum terhubung ke material master/FIFO.`],
+      };
+    }
+    if (satuan && normal(material.satuan) !== normal(satuan)) {
+      return {
+        materialId: null,
+        material,
+        masalah: [
+          `Satuan ${jenisLabel.toLowerCase()} "${nama}" (${satuan}) tidak sebanding dengan satuan master (${material.satuan}).`,
+        ],
+      };
+    }
+    return { materialId: material.id, material, masalah: [] };
+  };
+
   for (const kain of kartu.detail.kain) {
     const perQty = new Map<number, typeof semuaVarian>();
     for (const warna of kartu.detail.warna) {
@@ -922,31 +1460,29 @@ function bahanDariSnapshot(
       perQty.set(spec.perPcs, [...(perQty.get(spec.perPcs) ?? []), ...varian]);
     }
     for (const [qty, varian] of perQty) {
-      const material = materialDariNama(materials, kain.nama);
+      const hubung = masalahSnapshot(kain.nama, kain.satuan, 'Kain');
       const scope = scopeDariVarian(kartu, varian);
       rows.push({
-        materialId:
-          material && normal(material.satuan) === normal(kain.satuan || material.satuan)
-            ? material.id
-            : null,
-        kategori: kategoriMaterial(material?.tipe ?? 'kain'),
-        kodeMaterial: teks(material?.kode_bahan),
-        jenisMaterial: teks(material?.jenis),
+        materialId: hubung.materialId,
+        kategori: kategoriMaterial(hubung.material?.tipe ?? 'kain'),
+        kodeMaterial: teks(hubung.material?.kode_bahan),
+        jenisMaterial: teks(hubung.material?.jenis),
         namaMaterial: kain.nama,
         variasiMaterial: '',
         qtyPerUnit: qty,
-        unit: kain.satuan || teks(material?.satuan),
+        unit: kain.satuan || teks(hubung.material?.satuan),
         scope: scope.scope,
         appliesTo: scope.appliesTo,
         jumlahVarian: varian.length,
         usage: varian.reduce((total, item) => total + qty * item.qty, 0),
+        masalah: hubung.masalah,
       });
     }
   }
 
   for (const aksesori of kartu.detail.aksesori) {
     if (!teks(aksesori.nama) || normal(aksesori.nama) === 'no need' || aksesori.perPcs <= 0) continue;
-    const material = materialDariNama(materials, aksesori.nama);
+    const hubung = masalahSnapshot(aksesori.nama, aksesori.satuan, 'Aksesori');
     const berlaku = teks(aksesori.berlaku);
     const warnaCocok = semuaVarian.filter(
       (v) => normal(v.warna) === normal(berlaku) || normal(v.kode) === normal(berlaku),
@@ -959,30 +1495,92 @@ function bahanDariSnapshot(
         ? { scope: 'all', appliesTo: 'All Variants' }
         : scopeDariVarian(kartu, varian);
     rows.push({
-      materialId:
-        material && normal(material.satuan) === normal(aksesori.satuan || material.satuan)
-          ? material.id
-          : null,
-      kategori: kategoriMaterial(material?.tipe ?? 'aksesoris'),
-      kodeMaterial: teks(material?.kode_bahan),
-      jenisMaterial: teks(material?.jenis) || teks(aksesori.jenis),
+      materialId: hubung.materialId,
+      kategori: kategoriMaterial(hubung.material?.tipe ?? 'aksesoris'),
+      kodeMaterial: teks(hubung.material?.kode_bahan),
+      jenisMaterial: teks(hubung.material?.jenis) || teks(aksesori.jenis),
       namaMaterial: aksesori.nama,
       variasiMaterial: teks(aksesori.varian) === '—' ? '' : teks(aksesori.varian),
       qtyPerUnit: aksesori.perPcs,
-      unit: aksesori.satuan || teks(material?.satuan),
+      unit: aksesori.satuan || teks(hubung.material?.satuan),
       scope: scope.scope,
       appliesTo: scope.appliesTo,
       jumlahVarian: varian.length,
       usage: varian.reduce((total, item) => total + aksesori.perPcs * item.qty, 0),
+      masalah: hubung.masalah,
     });
   }
 
   return rows;
 }
 
+/**
+ * Alasan BOM Register belum lengkap, per warna kartu: jenis dari 14 jenis
+ * wajib yang belum diputuskan (tidak ada barisnya, atau barisnya tanpa
+ * material dan bukan no-need), qty kosong, dan varian kartu yang belum ada
+ * di Register sama sekali.
+ */
+function alasanBomRegister(kartu: KartuPdff, produk: ProdukApi): string[] {
+  const alasan: string[] = [];
+  const bom = produk.bom ?? [];
+  const perWarna = new Map<string, Map<string, string[]>>();
+
+  for (const varian of barisVarian(kartu)) {
+    const adaDiRegister = produk.varian.some(
+      (v) =>
+        v.size === varian.ukuran &&
+        ((v.warna_kode && v.warna_kode === varian.kode) || normal(v.warna) === normal(varian.warna)),
+    );
+    if (!adaDiRegister) {
+      alasan.push(
+        `Warna ${varian.warna} ukuran ${varian.ukuran} belum ada di Register produk ini.`,
+      );
+      continue;
+    }
+    const keputusan = bom.filter(
+      (b) =>
+        b.size === varian.ukuran &&
+        ((b.warna_kode && b.warna_kode === varian.kode) || normal(b.warna) === normal(varian.warna)),
+    );
+    for (const jenis of JENIS_BOM_WAJIB) {
+      const baris = keputusan.filter((b) => normal(b.jenis) === jenis);
+      const diputuskan = baris.some(
+        (b) => b.no_need || (b.raw_material_id !== null && angkaAtauNol(b.qty_per_pcs) > 0),
+      );
+      if (diputuskan) continue;
+      const adaMaterialQtyKosong = baris.some(
+        (b) => !b.no_need && b.raw_material_id !== null && angkaAtauNol(b.qty_per_pcs) <= 0,
+      );
+      const adaTanpaMaterial = baris.some((b) => !b.no_need && b.raw_material_id === null);
+      const label = adaMaterialQtyKosong
+        ? `${jenis} (qty kosong)`
+        : adaTanpaMaterial
+          ? `${jenis} (belum terhubung ke material)`
+          : jenis;
+      const warnaMap = perWarna.get(varian.warna) ?? new Map<string, string[]>();
+      warnaMap.set(label, [...(warnaMap.get(label) ?? []), varian.ukuran]);
+      perWarna.set(varian.warna, warnaMap);
+    }
+  }
+
+  for (const [warna, jenisMap] of perWarna) {
+    const rincian = [...jenisMap.entries()]
+      .map(([jenis, ukuran]) => `${jenis} (${unikTeks(ukuran).join(', ')})`)
+      .join(', ');
+    alasan.push(`BOM warna ${warna} belum lengkap: ${rincian} belum diputuskan.`);
+  }
+  return alasan;
+}
+
+interface HasilHppProductionKartu {
+  hpp: number | null;
+  alasan: string[];
+  detail: DetailHpp | null;
+}
+
 function petakanBomDanHppProduction(sumber: SumberMasterData): {
   rows: BarisBom[];
-  hppPerKartu: Map<string, number | null>;
+  perKartu: Map<string, HasilHppProductionKartu>;
 } {
   const materialPerId = new Map(sumber.master.materials.map((m) => [m.id, m]));
   const lapisan = new Map<number, LapisanFifo[]>();
@@ -990,8 +1588,10 @@ function petakanBomDanHppProduction(sumber: SumberMasterData): {
     (a, b) => tanggal(a.tgl_masuk).localeCompare(tanggal(b.tgl_masuk)) || a.id - b.id,
   )) {
     const qty = angkaAtauNol(batch.qty_sisa);
-    const harga = angka(batch.harga_satuan);
-    if (qty <= 0 || harga === null) continue;
+    const hargaMentah = angka(batch.harga_satuan);
+    if (qty <= 0) continue;
+    // Harga 0/kosong tetap lapisan (qty-nya nyata), tetapi belum berharga.
+    const harga = hargaMentah !== null && hargaMentah > 0 ? hargaMentah : null;
     lapisan.set(batch.raw_material_id, [
       ...(lapisan.get(batch.raw_material_id) ?? []),
       { qty, harga },
@@ -1005,7 +1605,7 @@ function petakanBomDanHppProduction(sumber: SumberMasterData): {
       a.kartu.id.localeCompare(b.kartu.id),
   );
   const rows: BarisBom[] = [];
-  const hppPerKartu = new Map<string, number | null>();
+  const perKartu = new Map<string, HasilHppProductionKartu>();
 
   for (const { kartu } of kartuUrut) {
     const produk = produkRegisterUntukKartu(sumber.register, kartu);
@@ -1013,31 +1613,66 @@ function petakanBomDanHppProduction(sumber: SumberMasterData): {
       ? bahanDariRegister(kartu, produk, materialPerId)
       : bahanDariSnapshot(kartu, sumber.master.materials);
     const pcsKartu = totalPcs(kartu);
-    let totalBiaya = 0;
-    // Resep Register hanya lengkap bila setiap varian kartu punya keputusan
-    // BOM (termasuk no-need). Produk terdaftar tanpa BOM, atau size kartu
-    // yang belum ada di Register, tidak boleh menghasilkan HPP CMT saja.
-    const resepRegisterLengkap =
-      produk !== undefined &&
-      (produk.bom ?? []).length > 0 &&
-      barisVarian(kartu).every((varian) =>
-        (produk.bom ?? []).some(
-          (bom) =>
-            bom.size === varian.ukuran &&
-            ((bom.warna_kode && bom.warna_kode === varian.kode) ||
-              normal(bom.warna) === normal(varian.warna)),
-        ),
+    const alasan: string[] = [];
+    const barisAwal = rows.length;
+
+    if (pcsKartu <= 0) alasan.push('Pcs kartu kosong (0) — HPP tidak bisa dibagi.');
+    if (!produk) {
+      const design = teks(kartu.detail.designCode);
+      const cocokDesign = sumber.register.filter(
+        (p) => design !== '' && normalDesign(p.design_code) === normalDesign(design),
       );
-    let lengkap = pcsKartu > 0 && (resepRegisterLengkap || (!produk && bahan.length > 0));
+      if (cocokDesign.length > 1) {
+        alasan.push(
+          `Ada lebih dari satu produk Register untuk design code ${design} — ambigu, HPP dikosongkan.`,
+        );
+      } else {
+        alasan.push(
+          `Produk belum terdaftar di Register (design code ${design || 'kosong'}) — resep BOM resmi belum ada.`,
+        );
+      }
+      if (bahan.length === 0) {
+        alasan.push('Snapshot kartu belum punya bahan/BOM yang bisa dihargai.');
+      }
+    } else {
+      alasan.push(...alasanBomRegister(kartu, produk));
+    }
+
+    let totalBiaya = 0;
+    const detailBaris: BarisDetailHpp[] = [];
+    // Simulasi lapisan kartu ini: hanya di-commit ke `lapisan` bersama
+    // bila kartu terhitung. Kartu tertahan tidak mengonsumsi apa pun.
+    const lapisanSimulasi = new Map(
+      [...lapisan.entries()].map(([id, layers]) => [
+        id,
+        layers.map((layer) => ({ ...layer })),
+      ]),
+    );
 
     bahan.forEach((item, index) => {
-      const fifo = alokasiFifo(lapisan, item.materialId, item.usage);
+      const fifo = alokasiFifo(lapisanSimulasi, item.materialId, item.usage);
       const benang = normal(item.jenisMaterial).startsWith('benang');
-      const totalCost = benang ? null : fifo.biaya;
+      const masalah = [...item.masalah];
+      if (item.materialId !== null && fifo.biaya === null && item.usage > 0 && !benang) {
+        masalah.push(
+          fifo.hargaBelumAda
+            ? `Harga FIFO "${item.namaMaterial}" belum ada: lapisan tertua yang dibutuhkan harganya 0/kosong (butuh ${fmtAngka(item.usage)} ${item.unit}, tersedia ${fmtAngka(fifo.tersedia)} ${item.unit}).`
+            : `FIFO "${item.namaMaterial}" kurang: butuh ${fmtAngka(item.usage)} ${item.unit}, tersedia ${fmtAngka(fifo.tersedia)} ${item.unit}.`,
+        );
+      }
+      const totalCost = benang ? null : item.usage <= 0 ? 0 : fifo.biaya;
       if (!benang) {
-        if (totalCost === null) lengkap = false;
+        if (totalCost === null) alasan.push(...masalah);
         else totalBiaya += totalCost;
       }
+      detailBaris.push({
+        komponen: item.namaMaterial,
+        keterangan: `${item.jenisMaterial || item.kategori} · ${item.appliesTo}${benang ? ' · benang tidak dihitung di HPP' : ''}`,
+        kebutuhan: item.usage,
+        satuan: item.unit,
+        harga: fifo.harga,
+        biaya: totalCost,
+      });
       rows.push({
         id: `bom-${kartu.id}-${index}-${item.materialId ?? normal(item.namaMaterial)}`,
         workcodePdff: kartu.workcode,
@@ -1056,12 +1691,22 @@ function petakanBomDanHppProduction(sumber: SumberMasterData): {
         fifoPricePerUnit: fifo.harga,
         totalUsage: item.usage,
         totalCost,
+        hppAlasan: masalah,
+        fifoTersedia: item.materialId === null ? null : fifo.tersedia,
       });
     });
 
     const cmt = angka(kartu.detail.ongkosJahit?.perPcs);
     if (cmt !== null && cmt > 0) {
       totalBiaya += cmt * pcsKartu;
+      detailBaris.push({
+        komponen: 'Ongkos Jahit',
+        keterangan: `CMT ${fmtAngka(cmt)}/pcs × ${fmtAngka(pcsKartu)} pcs`,
+        kebutuhan: pcsKartu,
+        satuan: 'pcs',
+        harga: cmt,
+        biaya: cmt * pcsKartu,
+      });
       rows.push({
         id: `bom-${kartu.id}-cmt`,
         workcodePdff: kartu.workcode,
@@ -1080,16 +1725,39 @@ function petakanBomDanHppProduction(sumber: SumberMasterData): {
         fifoPricePerUnit: cmt,
         totalUsage: pcsKartu,
         totalCost: cmt * pcsKartu,
+        hppAlasan: [],
+        fifoTersedia: null,
       });
     } else {
-      lengkap = false;
+      alasan.push('Ongkos jahit (CMT) belum diisi — kartu macet di HPP & Price.');
     }
 
-    hppPerKartu.set(kartu.id, lengkap ? totalBiaya / pcsKartu : null);
+    const alasanUnik = unikTeks(alasan);
+    if (alasanUnik.length === 0) {
+      // Kartu terhitung: konsumsi lapisan simulasi menjadi nyata untuk
+      // kartu berikutnya. Kartu tertahan membuang simulasinya.
+      for (const [id, layers] of lapisanSimulasi) lapisan.set(id, layers);
+    }
+    // Baris BOM membawa alasan kartu penuh supaya tabel BOM+HPP bisa menjawab
+    // "kenapa HPP kartu ini kosong" tanpa membuka tabel lain.
+    for (const row of rows.slice(barisAwal)) {
+      row.hppAlasan = unikTeks([...row.hppAlasan, ...alasanUnik]);
+    }
+    const hpp = alasanUnik.length === 0 && pcsKartu > 0 ? totalBiaya / pcsKartu : null;
+    perKartu.set(kartu.id, {
+      hpp,
+      alasan: alasanUnik,
+      detail: {
+        baris: detailBaris,
+        totalBiaya: hpp === null ? null : totalBiaya,
+        pcs: pcsKartu,
+      },
+    });
   }
 
-  return { rows, hppPerKartu };
+  return { rows, perKartu };
 }
+
 
 // ===== Barang Datang + Production Fulfillment =====
 
@@ -1107,6 +1775,7 @@ function totalDatang(kedatangan: Kedatangan): number {
 }
 
 function petakanBarangDatang(sumber: SumberMasterData): BarisBarangDatang[] {
+  const berkas = indeksBerkas(sumber.master.files);
   const rows: BarisBarangDatang[] = [];
 
   const tambah = (
@@ -1116,7 +1785,8 @@ function petakanBarangDatang(sumber: SumberMasterData): BarisBarangDatang[] {
     for (const { kartu, simpanan } of items) {
       const varian = barisVarian(kartu);
       const kumulatif = new Map<string, number>();
-      for (const kedatangan of kedatanganFinal(simpanan)) {
+      const final = kedatanganFinal(simpanan);
+      for (const kedatangan of final) {
         const varianDatang = varian
           .map((item) => ({ item, qty: Math.max(0, angkaAtauNol(kedatangan.datang[item.kunci])) }))
           .filter((item) => item.qty > 0);
@@ -1153,16 +1823,26 @@ function petakanBarangDatang(sumber: SumberMasterData): BarisBarangDatang[] {
             kategoriVendor: kategoriVendorSlug(sourceProduction, kartu.kategoriVendor),
             supplier: kartu.namaVendor,
             tanggalTerima: tanggal(kedatangan.tanggal),
-            buktiTerima: null,
-            suratJalan: null,
+            buktiTerima: berkas.cari('fulfillment', kartu.id, [...ALIAS_BUKTI.buktiTerima], {
+              kedatanganId: [kedatangan.id, kedatangan.urut],
+              bolehTanpaKedatangan: final.length === 1,
+            }),
+            suratJalan: berkas.cari('fulfillment', kartu.id, [...ALIAS_BUKTI.suratJalan], {
+              kedatanganId: [kedatangan.id, kedatangan.urut],
+              bolehTanpaKedatangan: final.length === 1,
+            }),
             // suratJalanQty adalah total satu kedatangan. Hanya aman
             // ditampilkan pada grain varian bila kedatangan itu satu varian.
             suratJalanQty:
               varianDatang.length === 1 ? angka(kedatangan.suratJalanQty) : null,
             realTerimaQty: qty,
             kondisiTerakhir: kondisi,
-            registerStockToPdff: null,
-            uploadPos: null,
+            registerStockToPdff: berkas.cari(
+              'fulfillment',
+              kartu.id,
+              [...ALIAS_BUKTI.registerStockToPdff],
+            ),
+            uploadPos: berkas.cari('fulfillment', kartu.id, [...ALIAS_BUKTI.uploadPos]),
           });
         }
       }
@@ -1182,9 +1862,10 @@ function petakanBarangDatang(sumber: SumberMasterData): BarisBarangDatang[] {
 
 function petakanProductionFulfillment(
   sumber: SumberMasterData,
-  hppProduction: Map<string, number | null>,
-  hppWhiteLabel: Map<string, number | null>,
+  hppProduction: Map<string, HasilHppProductionKartu>,
+  hppWhiteLabel: Map<string, HasilHppWhiteLabelKartu>,
 ): BarisPdff[] {
+  const berkas = indeksBerkas(sumber.master.files);
   const rows: BarisPdff[] = [];
 
   const tambah = (
@@ -1231,10 +1912,11 @@ function petakanProductionFulfillment(
       }
 
       const register = produkRegisterUntukKartu(sumber.register, kartu);
-      const hpp =
+      const hasilHpp =
         sourceProduction === 'production'
-          ? (hppProduction.get(kartu.id) ?? null)
-          : (hppWhiteLabel.get(kartu.id) ?? null);
+          ? hppProduction.get(kartu.id)
+          : hppWhiteLabel.get(kartu.id);
+      const hpp = hasilHpp?.hpp ?? null;
 
       rows.push({
         id: kartu.id,
@@ -1249,15 +1931,15 @@ function petakanProductionFulfillment(
         namaVendor: kartu.namaVendor,
         skuDesign: kartu.detail.designCode,
         pic: kartu.pic,
-        proofRegisterPlanPdff: null,
-        suratJalan: null,
-        buktiCuttingVendor: null,
+        proofRegisterPlanPdff: berkas.cari('fulfillment', kartu.id, [...ALIAS_BUKTI.proofRegisterPlanPdff]),
+        suratJalan: berkas.cari('fulfillment', kartu.id, [...ALIAS_BUKTI.suratJalan]),
+        buktiCuttingVendor: berkas.cari('fulfillment', kartu.id, [...ALIAS_BUKTI.buktiCuttingVendor]),
         cuttingTotalPcs,
-        registerCuttingPdff: null,
+        registerCuttingPdff: berkas.cari('fulfillment', kartu.id, [...ALIAS_BUKTI.registerCuttingPdff]),
         kodeShipmentLivou: teks(kartu.tahapAkhir?.kodeShipmentLivou),
         dateInvoiceLogistic: tanggal(kartu.tahapAkhir?.dateInvoiceLogistic),
-        invoiceLogistic: null,
-        proofPaymentLogistic: null,
+        invoiceLogistic: berkas.cari('fulfillment', kartu.id, [...ALIAS_BUKTI.invoiceLogistic]),
+        proofPaymentLogistic: berkas.cari('fulfillment', kartu.id, [...ALIAS_BUKTI.proofPaymentLogistic]),
         tanggalTerima: final.length > 0 ? tanggal(final[final.length - 1].tanggal) : '',
         jumlahDatang: final.length,
         totalRealPcs,
@@ -1265,20 +1947,29 @@ function petakanProductionFulfillment(
         solution: teks(kartu.tahapAkhir?.solution),
         logSolution: teks(kartu.tahapAkhir?.logSolution),
         dateInvoiceProduct: tanggal(kartu.tahapAkhir?.dateInvoiceProduct),
-        invoiceProduct: null,
+        invoiceProduct: berkas.cari('fulfillment', kartu.id, [...ALIAS_BUKTI.invoiceProduct]),
         flowTransaction: flowSlug(kartu.tahapAkhir?.flowTransaction),
-        proofPaymentProduct: null,
-        proofReimburse: null,
-        proofKalkulasiHpp: null,
-        proofKalkulasiSellingPrice: null,
-        proofUploadEcommerce: null,
+        proofPaymentProduct: berkas.cari('fulfillment', kartu.id, [...ALIAS_BUKTI.proofPaymentProduct]),
+        proofReimburse: berkas.cari('fulfillment', kartu.id, [...ALIAS_BUKTI.proofReimburse]),
+        proofKalkulasiHpp: berkas.cari('fulfillment', kartu.id, [...ALIAS_BUKTI.proofKalkulasiHpp]),
+        proofKalkulasiSellingPrice: berkas.cari('fulfillment', kartu.id, [
+          ...ALIAS_BUKTI.proofKalkulasiSellingPrice,
+        ]),
+        proofUploadEcommerce: berkas.cari('fulfillment', kartu.id, [...ALIAS_BUKTI.proofUploadEcommerce]),
         jumlahUploadPos: angka(kartu.tahapAkhir?.jumlahUploadPos),
-        uploadPos: null,
+        uploadPos: berkas.cari('fulfillment', kartu.id, [...ALIAS_BUKTI.uploadPos]),
+        buktiMutasiRekening: berkas.cari(
+          'fulfillment',
+          kartu.id,
+          [...ALIAS_BUKTI.buktiMutasiRekening],
+        ),
         // Stage Finance Validate tidak menyimpan tanggal validasi terpisah.
         financeValidateProducts: '',
         financeValidateLogistics: '',
         hpp,
         sellingPrice: hpp === null ? null : hpp * MARGIN_HARGA_JUAL,
+        hppAlasan: hasilHpp?.alasan ?? [],
+        hppDetail: hasilHpp?.detail ?? null,
       });
     }
   };
@@ -1293,28 +1984,127 @@ function petakanProductionFulfillment(
   );
 }
 
+// ===== Snapshot HPP (riwayat) =====
+
+/**
+ * Normalisasi `detail` snapshot apa pun bentuk simpanannya menjadi
+ * DetailHpp. Bentuk yang ditulis frontend sendiri: { baris, totalBiaya, pcs }.
+ * Bentuk lama/array komponen tetap dibaca supaya riwayat tidak hilang hanya
+ * karena format detail berubah.
+ */
+export function normalisasiDetailHpp(detail: unknown, pcsCadangan = 0): DetailHpp | null {
+  const barisMentah: unknown[] = Array.isArray(detail)
+    ? detail
+    : detail && typeof detail === 'object' && Array.isArray((detail as { baris?: unknown }).baris)
+      ? ((detail as { baris: unknown[] }).baris)
+      : detail && typeof detail === 'object' && Array.isArray((detail as { perhitungan?: unknown }).perhitungan)
+        ? ((detail as { perhitungan: unknown[] }).perhitungan)
+        : [];
+  if (barisMentah.length === 0) return null;
+  const baris: BarisDetailHpp[] = barisMentah
+    .filter((b): b is Record<string, unknown> => !!b && typeof b === 'object')
+    .map((b) => ({
+      komponen: teks(ambil(b, ['komponen', 'material', 'nama'])) || 'Komponen',
+      keterangan: teks(ambil(b, ['keterangan', 'berlaku', 'varian'])),
+      kebutuhan: angka(ambil(b, ['kebutuhan', 'totalUsage', 'qty'])),
+      satuan: teks(ambil(b, ['satuan', 'unit'])),
+      harga: angka(ambil(b, ['harga', 'hargaFifo', 'fifoPricePerUnit'])),
+      biaya: angka(ambil(b, ['biaya', 'totalCost', 'cost'])),
+    }));
+  if (baris.length === 0) return null;
+  const obj = detail && typeof detail === 'object' && !Array.isArray(detail)
+    ? (detail as Record<string, unknown>)
+    : {};
+  const totalTersimpan = angka(ambil(obj, ['totalBiaya', 'total_biaya', 'total']));
+  const semuaBerbiaya = baris.every((b) => b.biaya !== null);
+  return {
+    baris,
+    totalBiaya:
+      totalTersimpan ?? (semuaBerbiaya ? baris.reduce((t, b) => t + (b.biaya ?? 0), 0) : null),
+    pcs: angka(ambil(obj, ['pcs'])) ?? pcsCadangan,
+  };
+}
+
+function petakanSnapshot(snapshots: HppSnapshotApi[] | undefined): SnapshotHpp[] {
+  return (snapshots ?? [])
+    .map((snap) => {
+      const pcs = angkaAtauNol(snap.pcs);
+      return {
+        id: String(snap.id),
+        cardId: teks(snap.card_id),
+        sumber: teks(snap.sumber),
+        workcode: teks(snap.workcode),
+        designCode: teks(snap.design_code),
+        batch: teks(snap.batch),
+        pcs,
+        hpp: angkaAtauNol(snap.hpp),
+        hargaJual: angka(snap.harga_jual),
+        detail: normalisasiDetailHpp(snap.detail, pcs),
+        createdAt: teks(snap.created_at),
+      };
+    })
+    .filter((snap) => snap.hpp > 0 || snap.cardId !== '')
+    .sort(
+      (a, b) =>
+        a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
+    );
+}
+
 /** Satu-satunya pintu mapper Master Data. */
 export function petakanMasterData(sumber: SumberMasterData): HasilMasterData {
   const konteks = konteksShipment(sumber);
   const hpp = petakanHpp(sumber, konteks);
   const bom = petakanBomDanHppProduction(sumber);
-  const hppWhiteLabelPerKartu = new Map(
-    hpp
-      .filter((row) => row.id.startsWith('wl-card-'))
-      .map((row) => [row.id.slice('wl-card-'.length), row.hpp]),
-  );
+
+  const kartuHpp: BarisHppKartu[] = [
+    ...sumber.production.map(({ kartu }) => {
+      const hasil = bom.perKartu.get(kartu.id);
+      const nilai = hasil?.hpp ?? null;
+      return {
+        id: kartu.id,
+        sumber: 'production' as const,
+        kartu,
+        workcode: kartu.workcode,
+        designCode: teks(kartu.detail.designCode),
+        produk: kartu.productName,
+        batch: kartu.batch,
+        pcs: totalPcs(kartu),
+        hpp: nilai,
+        hargaJual: nilai === null ? null : nilai * MARGIN_HARGA_JUAL,
+        hppAlasan: hasil?.alasan ?? [],
+        detail: hasil?.detail ?? null,
+      };
+    }),
+    ...sumber.whitelabel.map(({ kartu }) => {
+      const hasil = hpp.perKartu.get(kartu.id);
+      const nilai = hasil?.hpp ?? null;
+      return {
+        id: kartu.id,
+        sumber: 'white_label' as const,
+        kartu,
+        workcode: kartu.workcode,
+        designCode: teks(kartu.detail.designCode),
+        produk: kartu.productName,
+        batch: kartu.batch,
+        pcs: totalPcs(kartu),
+        hpp: nilai,
+        hargaJual: nilai === null ? null : nilai * MARGIN_HARGA_JUAL,
+        hppAlasan: hasil?.alasan ?? [],
+        detail: hasil?.detail ?? null,
+      };
+    }),
+  ];
 
   return {
     material: petakanMaterial(sumber.master),
     product: petakanProduct(sumber),
     whitelabel: petakanWhitelabel(sumber, konteks),
-    productionFulfillment: petakanProductionFulfillment(
-      sumber,
-      bom.hppPerKartu,
-      hppWhiteLabelPerKartu,
-    ),
-    hpp,
+    productionFulfillment: petakanProductionFulfillment(sumber, bom.perKartu, hpp.perKartu),
+    hpp: hpp.rows,
     barangDatang: petakanBarangDatang(sumber),
     bomHpp: bom.rows,
+    kartuHpp,
+    hppSnapshots: petakanSnapshot(sumber.master.hppSnapshots),
+    ddlBelumJalan: sumber.master.ddlBelumJalan === true,
   };
 }

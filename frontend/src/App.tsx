@@ -1,16 +1,7 @@
 import { Routes, Route, Navigate } from 'react-router-dom';
 import Login from './pages/Login';
 import Dashboard from './pages/Dashboard';
-import Vendors from './pages/Vendors';
-import Products from './pages/Products';
-import StokMaterial from './pages/StokMaterial';
-import PembelianMaterial from './pages/PembelianMaterial';
-import PurchaseOrders from './pages/PurchaseOrders';
-import ProductionBatches from './pages/ProductionBatches';
-import BOM from './pages/BOM';
-import HPP from './pages/HPP';
 import Material from './pages/Material';
-import MaterialGrid from './pages/MaterialGrid';
 import Product from './pages/Product';
 import RegisterProduk from './pages/RegisterProduk';
 import Whitelabel from './pages/Whitelabel';
@@ -21,7 +12,7 @@ import HppPratinjau from './pages/HppPratinjau';
 import HppHargaJual from './pages/HppHargaJual';
 import BarangDatang from './pages/BarangDatang';
 import BomHpp from './pages/BomHpp';
-import { Shell, MODE_VIDEO_AKTIF, PATH_DIBLOKIR_VIDEO, TUJUAN_VIDEO } from './components/Shell';
+import { Shell } from './components/Shell';
 
 function App() {
   return (
@@ -29,79 +20,39 @@ function App() {
       {/* Login page - no shell */}
       <Route path="/login" element={<Login />} />
 
-      {/* Mode video: halaman lama dialihkan, bukan cuma disembunyikan dari
-          sidebar. Tanpa ini, halaman itu tetap bisa dibuka lewat URL — mudah
-          terjadi tidak sengaja saat merekam, misal lewat tombol "kembali". */}
-      {MODE_VIDEO_AKTIF &&
-        PATH_DIBLOKIR_VIDEO.map((p) => (
-          <Route key={p} path={p} element={<Navigate to={TUJUAN_VIDEO} replace />} />
-        ))}
-
       {/* All other pages wrapped in Shell with sidebar */}
       <Route path="/" element={
         <Shell>
           <Dashboard />
         </Shell>
       } />
-      <Route path="/stok-material" element={
-        <Shell>
-          <StokMaterial />
-        </Shell>
-      } />
-      <Route path="/pembelian-material" element={
-        <Shell>
-          <PembelianMaterial />
-        </Shell>
-      } />
-      {/* URL lama era satu halaman Master Data → sekarang halaman Stok Material */}
-      <Route path="/master-data" element={<Navigate to="/stok-material" replace />} />
-      <Route path="/vendors" element={
-        <Shell>
-          <Vendors />
-        </Shell>
-      } />
-      <Route path="/products" element={
-        <Shell>
-          <Products />
-        </Shell>
-      } />
-      <Route path="/purchase-orders" element={
-        <Shell>
-          <PurchaseOrders />
-        </Shell>
-      } />
-      <Route path="/production-batches" element={
-        <Shell>
-          <ProductionBatches />
-        </Shell>
-      } />
-      <Route path="/bom" element={
-        <Shell>
-          <BOM />
-        </Shell>
-      } />
-      <Route path="/hpp" element={
-        <Shell>
-          <HPP />
-        </Shell>
-      } />
 
-      {/* ===== 7 modul pratinjau (daftar kolom owner, 7 September 2026) =====
-          Terpisah dari halaman lama di atas: masing-masing punya URL sendiri
-          supaya owner bisa membukanya satu per satu tanpa mengganggu halaman
-          yang sudah jalan. */}
+      {/* URL model lama (dihilangkan 2026-12-10 atas keputusan pemilik:
+          pakai model baru semua) dialihkan ke padanan barunya, bukan
+          dibiarkan 404 — bookmark dan tautan lama tetap mendarat di
+          halaman yang maksudnya sama. Rutenya sengaja tetap didaftarkan
+          di sini supaya daftar rute React dan whitelist SPA backend
+          (tests/spaRoutes.test.js) tetap sinkron. */}
+      <Route path="/stok-material" element={<Navigate to="/modul/material" replace />} />
+      <Route path="/master-data" element={<Navigate to="/modul/material" replace />} />
+      <Route path="/pembelian-material" element={<Navigate to="/modul/material-fulfillment" replace />} />
+      <Route path="/purchase-orders" element={<Navigate to="/modul/material-fulfillment" replace />} />
+      <Route path="/products" element={<Navigate to="/modul/product" replace />} />
+      <Route path="/production-batches" element={<Navigate to="/modul/production-fulfillment" replace />} />
+      <Route path="/bom" element={<Navigate to="/modul/bom-hpp" replace />} />
+      <Route path="/hpp" element={<Navigate to="/modul/hpp-baru" replace />} />
+      <Route path="/vendors" element={<Navigate to="/" replace />} />
+
+      {/* ===== 7 modul model baru (daftar kolom owner, 7 September 2026) =====
+          Masing-masing punya URL sendiri supaya bisa dibuka satu per satu. */}
       <Route path="/modul/material" element={
         <Shell>
           <Material />
         </Shell>
       } />
-      {/* Prototipe Data Grid — bandingkan dengan /modul/material sebelum
-          memutuskan mengganti semua tabel. Halaman contoh, bukan pengganti. */}
-      <Route path="/modul/material-grid" element={
-        <Shell>
-          <MaterialGrid />
-        </Shell>
-      } />
+      {/* Prototipe Data Grid pembanding — ikut dihilangkan bersama model
+          lama (2026-12-10); URL-nya dialihkan ke tabel Material. */}
+      <Route path="/modul/material-grid" element={<Navigate to="/modul/material" replace />} />
       <Route path="/modul/product" element={
         <Shell>
           <Product />

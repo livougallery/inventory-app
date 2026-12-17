@@ -14,8 +14,9 @@ import { Trash2, TriangleAlert } from 'lucide-react';
 import { apiJson } from '@/lib/api';
 import type { Vendor } from '@/pages/Vendors';
 import { BarisTambah, TabelItem, TombolTambah } from './PopupPo';
-import type { BarisItem, KartuPo } from './data-po';
-import { KATEGORI, jenisUntuk } from './data-po';
+import type { BarisItem, KartuPo, MasterMaterial } from './data-po';
+import { itemTanpaMaster, type VendorMaster } from '@/lib/liveSemuaApi';
+import { KATEGORI, bisaLanjutPo, itemPoKosong, jenisUntuk } from './data-po';
 
 // ===== Form PO baru =====
 //
@@ -42,6 +43,7 @@ const KOSONG = {
   jenis: 'Roll',
   noPo: '',
   vendor: '',
+  vendorId: null as number | null,
   tglPo: '',
   pic: '',
   inisial: '',
@@ -50,17 +52,6 @@ const KOSONG = {
   fotoNota: null,
   buktiBayar: null,
 } satisfies Omit<DataPoBaru, 'items'>;
-
-/**
- * Berapa PO yang boleh dibuat di satu sesi.
- *
- * Tidak ada batas dari server — PO baru disimpan in-memory dan hilang saat
- * refresh. Tanpa batas, satu klik yang salah (atau papan yang sengaja
- * dicoba diklik-klik) menumpuk puluhan kartu contoh yang tak bisa dihapus
- * dari mana pun. Karena itu form menolak membuat kartu kedua; kalau owner
- * butuh lebih, ini yang harus diubah, bukan diam-diam dibiarkan menumpuk.
- */
-const MAKS_BARU = 1;
 
 function inisialDari(nama: string): string {
   const parts = nama.trim().split(/\s+/).filter(Boolean);
@@ -79,16 +70,26 @@ function inisialDari(nama: string): string {
  */
 export function IsiFormPoBaru({
   onSimpan,
-  sudahAda,
+  masterMaterial = [],
+  vendorList: vendorDariHalaman,
+  onBuatMaster,
+  galat = null,
 }: {
-  onSimpan: (data: DataPoBaru) => void;
-  /** Sudah ada PO baru di sesi ini — form berhenti menerima Input baru. */
-  sudahAda: boolean;
+  /** False = gagal tersimpan di server; form tetap terbuka dengan isinya. */
+  onSimpan: (data: DataPoBaru) => Promise<boolean> | boolean | void;
+  /** @deprecated Batas satu PO per sesi sudah dicabut — PO tersimpan di DB. */
+  sudahAda?: boolean;
+  masterMaterial?: MasterMaterial[];
+  vendorList?: VendorMaster[];
+  onBuatMaster?: (item: BarisItem, kategori: string, jenis?: string) => Promise<BarisItem | null>;
+  galat?: string | null;
 }) {
   const [kategori, setKategori] = useState(KOSONG.kategori);
   const [jenis, setJenis] = useState(KOSONG.jenis);
   const [noPo, setNoPo] = useState('');
   const [vendor, setVendor] = useState('');
+  const [vendorId, setVendorId] = useState<number | null>(null);
+  const [sibuk, setSibuk] = useState(false);
   const [tglPo, setTglPo] = useState('');
   const [pic, setPic] = useState('');
   const [catatan, setCatatan] = useState('');
@@ -100,7 +101,8 @@ export function IsiFormPoBaru({
   // di `data-po.ts`), jadi daftar ini juga membatasi: satu PO tidak bisa punya
   // dua vendor berbeda, dan namanya tidak bisa salah ketik lalu tidak
   // nyambung ke tabel vendors.
-  const [vendorList, setVendorList] = useState<Vendor[] | null>(null);
+  const [vendorListSendiri, setVendorList] = useState<Vendor[] | null>(null);
+  const vendorList = vendorDariHalaman ?? vendorListSendiri;
   const [vendorGagal, setVendorGagal] = useState<string | null>(null);
 
   const muatVendor = useCallback(async () => {
@@ -115,8 +117,8 @@ export function IsiFormPoBaru({
   }, []);
 
   useEffect(() => {
-    void muatVendor();
-  }, [muatVendor]);
+    if (!vendorDariHalaman) void muatVendor();
+  }, [muatVendor, vendorDariHalaman]);
 
   // Kategori menentukan isi baris item (aturan 2 di `data-po.ts`). Mengganti
   // kategori mengosongkan baris dan me-reset jenis — kalau tidak, satu PO bisa
@@ -140,6 +142,7 @@ export function IsiFormPoBaru({
       jenis,
       noPo,
       vendor,
+      vendorId,
       tglPo,
       pic,
       inisial: inisialDari(pic),
@@ -149,7 +152,7 @@ export function IsiFormPoBaru({
       fotoNota: null,
       buktiBayar: null,
     }),
-    [kategori, jenis, noPo, vendor, tglPo, pic, catatan, workcodes, items]
+    [kategori, jenis, noPo, vendor, vendorId, tglPo, pic, catatan, workcodes, items]
   );
 
   function tambahWorkcode() {
@@ -161,17 +164,19 @@ export function IsiFormPoBaru({
 
   const jenisOpsi = jenisUntuk(kategori);
 
-  // Tanpa item, PO-nya belum berarti apa-apa: tidak ada yang bisa datang, dan
-  // popup-nya sendiri menolak membuka tahap berikutnya (`bisaLanjut` di
-  // `PopupPo.tsx:648` memakai `items.length > 0`). Jadi form menolak lebih
-  // awal, di tempat yang masih bisa dibatalkan.
-  const alasanTidakBisaSimpan = sudahAda
-    ? `Sudah ada ${MAKS_BARU} PO baru di sesi ini. Muat ulang halaman untuk mulai lagi.`
-    : !noPo.trim() || !vendor
+  // Tanpa item VALID, PO-nya belum berarti apa-apa: tidak ada yang bisa
+  // datang, dan popup-nya sendiri menolak membuka tahap berikutnya
+  // (`bisaLanjutPo` — bermaterial, qty > 0, bukan baris kosong). Jadi
+  // form menolak lebih awal, di tempat yang masih bisa dibatalkan.
+  const tanpaMaster = itemTanpaMaster(items);
+  const alasanTidakBisaSimpan =
+    !noPo.trim() || !vendor
       ? 'No. PO dan Vendor wajib diisi.'
-      : items.length === 0
-        ? 'Tambahkan minimal satu baris material.'
-        : null;
+      : tanpaMaster.length > 0
+        ? `Material belum nyambung master: ${tanpaMaster.map((b) => b.nama).join(', ')}. Pilih dari saran atau buat master baru di barisnya.`
+        : !bisaLanjutPo(items)
+          ? 'Tambahkan minimal satu baris material bermaterial dengan qty lebih dari 0.'
+          : null;
 
   return (
     <div className="space-y-3">
@@ -246,13 +251,25 @@ export function IsiFormPoBaru({
                 </span>
               </div>
             ) : (
-              <Select value={vendor} onValueChange={(v) => v !== null && setVendor(v)}>
+              <Select
+                value={vendorId != null ? String(vendorId) : ''}
+                onValueChange={(v) => {
+                  if (v === null) return;
+                  const terpilih = (vendorList ?? []).find((x) => String(x.id) === v);
+                  if (terpilih) {
+                    setVendor(terpilih.nama);
+                    setVendorId(terpilih.id);
+                  }
+                }}
+              >
                 <SelectTrigger id="baru-vendor" className="w-full">
-                  <SelectValue placeholder={vendorList === null ? 'Memuat vendor…' : 'Pilih vendor'} />
+                  <SelectValue placeholder={vendorList === null ? 'Memuat vendor…' : 'Pilih vendor'}>
+                    {(v: string) => (vendorList ?? []).find((x) => String(x.id) === v)?.nama ?? vendor}
+                  </SelectValue>
                 </SelectTrigger>
                 <SelectContent>
                   {(vendorList ?? []).map((v) => (
-                    <SelectItem key={v.id} value={v.nama}>
+                    <SelectItem key={v.id} value={String(v.id)}>
                       {v.nama}
                       <span className="ml-1 text-[11px] text-muted-foreground">
                         {v.tipe_label}
@@ -344,27 +361,27 @@ export function IsiFormPoBaru({
         <p className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
           Item Material
         </p>
+        <p className="text-[11px] text-muted-foreground">
+          Foto item diunggah setelah PO tersimpan, lewat popup kartunya.
+        </p>
         <TabelItem
           kartu={kartuSementara}
           items={items}
           setItems={setItems}
           onstageDatang={[]}
-          onPilihFoto={(item) => {
-            // Sama seperti popup: pratinjau lokal, belum menyentuh server.
-            const input = document.createElement('input');
-            input.type = 'file';
-            input.accept = 'image/jpeg,image/png,image/webp';
-            input.onchange = () => {
-              const berkas = input.files?.[0];
-              if (!berkas) return;
-              setItems((lama) =>
-                lama.map((x) =>
-                  x.key === item.key ? { ...x, foto: URL.createObjectURL(berkas) } : x
-                )
-              );
-            };
-            input.click();
-          }}
+          masterMaterial={masterMaterial}
+          // Foto item diunggah setelah PO tersimpan (berkas butuh pemilik
+          // kartu+item di server) — lewat popup kartu yang baru dibuat.
+          bolehFoto={false}
+          onPilihFoto={() => {}}
+          onBuatMaster={
+            onBuatMaster
+              ? (item) =>
+                  onBuatMaster(item, kategori, jenis).then((baru) => {
+                    if (baru) setItems((lama) => lama.map((x) => (x.key === item.key ? { ...baru, key: x.key } : x)));
+                  })
+              : undefined
+          }
           onDatang={() => {}}
           // Selalu boleh diedit: form ini memang untuk menyusun PO baru, dan
           // belum ada tahap yang bisa dibaca. `bolehDatang` sengaja false —
@@ -378,6 +395,11 @@ export function IsiFormPoBaru({
       {alasanTidakBisaSimpan && (
         <p className="text-xs text-muted-foreground">{alasanTidakBisaSimpan}</p>
       )}
+      {galat && (
+        <p role="alert" className="rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive">
+          {galat}
+        </p>
+      )}
 
       {/* Baris aksi. Tombol SIMPAN TIDAK memakai `disabled` — di Base UI tombol
           yang disabled masih bisa diklik, dan klik itu akan menelan formnya
@@ -388,24 +410,29 @@ export function IsiFormPoBaru({
         <div className="flex justify-end">
           <Button
             type="button"
-            onClick={() =>
-              onSimpan({
-                kategori,
-                jenis,
-                noPo: noPo.trim(),
-                vendor,
-                tglPo: tglPo.trim(),
-                pic: pic.trim(),
-                inisial: inisialDari(pic),
-                catatan: catatan.trim(),
-                workcodes,
-                items,
-                fotoNota: null,
-                buktiBayar: null,
-              })
-            }
+            disabled={sibuk}
+            onClick={() => {
+              setSibuk(true);
+              void Promise.resolve(
+                onSimpan({
+                  kategori,
+                  jenis,
+                  noPo: noPo.trim(),
+                  vendor,
+                  vendorId,
+                  tglPo: tglPo.trim(),
+                  pic: pic.trim(),
+                  inisial: inisialDari(pic),
+                  catatan: catatan.trim(),
+                  workcodes,
+                  items: items.filter((b) => !itemPoKosong(b)),
+                  fotoNota: null,
+                  buktiBayar: null,
+                })
+              ).finally(() => setSibuk(false));
+            }}
           >
-            Buat PO
+            {sibuk ? 'Menyimpan…' : 'Buat PO'}
           </Button>
         </div>
       )}
@@ -432,15 +459,22 @@ export function judulFormPo(): string {
  */
 export default function FormPoBaru({
   terbuka,
-  sudahAda,
   onTutup,
   onSimpan,
+  masterMaterial,
+  vendorList,
+  onBuatMaster,
+  galat,
 }: {
   terbuka: boolean;
-  /** Sudah ada PO baru di sesi ini. */
-  sudahAda: boolean;
+  /** @deprecated Batas satu PO per sesi sudah dicabut. */
+  sudahAda?: boolean;
   onTutup: () => void;
-  onSimpan: (data: DataPoBaru) => void;
+  onSimpan: (data: DataPoBaru) => Promise<boolean> | boolean | void;
+  masterMaterial?: MasterMaterial[];
+  vendorList?: VendorMaster[];
+  onBuatMaster?: (item: BarisItem, kategori: string, jenis?: string) => Promise<BarisItem | null>;
+  galat?: string | null;
 }) {
   return (
     <Dialog
@@ -454,7 +488,7 @@ export default function FormPoBaru({
         <DialogHeader>
           <DialogTitle className="text-base">{judulFormPo()}</DialogTitle>
         </DialogHeader>
-        <IsiFormPoBaru onSimpan={onSimpan} sudahAda={sudahAda} />
+        <IsiFormPoBaru onSimpan={onSimpan} masterMaterial={masterMaterial} vendorList={vendorList} onBuatMaster={onBuatMaster} galat={galat} />
       </DialogContent>
     </Dialog>
   );

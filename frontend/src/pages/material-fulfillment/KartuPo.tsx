@@ -53,7 +53,12 @@ export default function Kartu({
       data-kartu={kartu.id}
       onClick={() => onBuka(kartu)}
       aria-label={`Buka detail ${kartu.noPo} untuk ${kartu.vendor}`}
-      className="flex w-full cursor-pointer flex-col gap-2 rounded-lg border border-border bg-card p-3 text-left transition-all hover:-translate-y-0.5 hover:border-foreground/20 hover:shadow-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+      // TANPA `hover:-translate-y-*`, sama seperti kartu Production
+      // Fulfillment: daftar kartu di tiap kolom adalah scroll container —
+      // kartu yang naik saat hover kehilangan garis atasnya karena terpotong
+      // tepi container (bug laporan pemilik 2026-10-27 di papan Production).
+      // Umpan balik hover cukup dari bayangan + perubahan warna border.
+      className="flex w-full cursor-pointer flex-col gap-2 rounded-lg border border-border bg-card p-3 text-left transition-all hover:border-foreground/20 hover:shadow-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
     >
       <div className="flex items-start justify-between gap-2">
         <span className="font-mono text-sm leading-tight font-semibold break-all">

@@ -26,7 +26,6 @@ import { BRAND_PRODUK } from '@/lib/opsi';
 import {
   kartuRegister,
   NAMA_PASAR,
-  PRODUK_REGISTER,
   type KartuRegister,
   type KelengkapanBom,
   type ProdukRegister,
@@ -223,24 +222,15 @@ export default function RegisterProduk({
     try {
       await Promise.all([muatProduk(), muatWarna(), muatMaterials()]);
     } catch {
-      // SEMENTARA — mode presentasi (fany 2026-11-03): endpoint register ini
-      // lambat (3–5 detik) dan tiap VM restart backend + tunnel mati, jadi
-      // halaman langsung menampilkan kotak "HTTP 502" kosong. Selama mode ini
-      // aktif, kegagalan muat pertama menampilkan katalog contoh statis
-      // (PRODUK_REGISTER: Rowe Tee, Aline Pants, Midi Dress, Celeste Blouse)
-      // supaya halaman tetap bisa dipresentasikan. Begitu backend nyala lagi,
-      // refresh halaman memuat data asli dan menggantikan katalog contoh.
-      // TODO: hapus fallback ini + kembalikan `setGalat(...)` begitu link
-      // sudah stabil.
-      // Guard `sebelum.length === 0`: kalau produk live sudah ada dan yang
-      // gagal hanya warna/material, daftar live jangan ditimpa contoh.
-      setProduk((sebelum) =>
-        sebelum.length === 0 ? [...PRODUK_REGISTER] : sebelum
-      );
-      // Kotak galat tidak ditampilkan: daftar contoh sudah mengisi halaman.
-      // (Kotak itu hanya muncul saat daftar kosong — dan daftar tidak lagi
-      // kosong setelah fallback.)
-      setGalat(null);
+      // Fallback katalog contoh statis (PRODUK_REGISTER) DIHAPUS
+      // (2026-12-03, atas delegasi pemilik menjelang live): fallback itu
+      // warisan mode presentasi 2026-11-03, saat backend + tunnel sering
+      // mati dan halaman harus tetap bisa ditunjukkan. Menjelang live,
+      // menampilkan produk karangan saat server gagal jauh lebih berbahaya
+      // daripada error yang jujur — orang bisa mengira produk contoh itu
+      // data asli. Sekarang kegagalan muat menampilkan kotak galat apa
+      // adanya; data live yang sudah termuat tidak ditimpa apa pun.
+      setGalat('Data register belum bisa dimuat. Cek koneksi ke server, lalu muat ulang halaman.');
     } finally {
       setMemuat(false);
     }

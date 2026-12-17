@@ -10,6 +10,7 @@
 // satu baris utuh; diskusi menempel sebagai array di bawah kunci `diskusi`.
 
 import { apiJson, withCsrf } from '@/lib/api';
+import { pastikanIdKedatangan } from '../pages/production-fulfillment/data-kanban';
 import type {
   BarisWarna,
   CatatanKembalikan,
@@ -192,7 +193,11 @@ export function barisKeKartu(baris: BarisKartu): {
     kartu,
     simpanan: {
       cuttingPcs: sebagaiRecord(baris.cutting_pcs),
-      kedatangan: sebagaiArray<Kedatangan>(baris.kedatangan),
+      // Id kedatangan dipastikan ada sejak dimuat: bukti Receive mengait
+      // lewat id ini, dan simpan kartu berikutnya mempertahankannya.
+      kedatangan: sebagaiArray<Kedatangan>(baris.kedatangan).map((k) =>
+        pastikanIdKedatangan(baris.id, k),
+      ),
       riwayatKembalikan: sebagaiArray<CatatanKembalikan>(baris.riwayat_kembalikan),
       disetujuiCutting: baris.disetujui_cutting,
       sudahLewat: sebagaiStringArray(baris.sudah_lewat),
@@ -208,9 +213,30 @@ interface MuatKartuResponse {
 }
 
 /**
+ * Bolehkan kartu ini menulis ke server (bukti, Kunci, simpan persisten)?
+ *
+ * Hanya kartu yang benar-benar ada di database: papan sudah termuat dari
+ * server (`serverSiap`) DAN kartu ini termasuk yang termuat, atau sudah
+ * pernah tersimpan lewat autosave (`idTersimpan`, kartu yang baru dibuat
+ * di papan yang sudah tersambung). Kartu contoh fallback — papan gagal
+ * muat / tabel belum ada — TIDAK boleh menulis: owner berkasnya tidak
+ * ada di server, dan bukti yang menempel ke kartu contoh membuka
+ * gerbang stage untuk kartu yang tidak pernah ada.
+ */
+export function kartuBolehPersist(args: {
+  serverSiap: boolean;
+  idServer: ReadonlySet<string>;
+  idTersimpan: ReadonlySet<string>;
+  kartuId: string;
+}): boolean {
+  return args.serverSiap && (args.idServer.has(args.kartuId) || args.idTersimpan.has(args.kartuId));
+}
+
+/**
  * Muat semua kartu satu papan. Melempar bila backend tidak menjawab —
- * pemanggil memakai data contoh sebagai gantinya, jadi papan tidak pernah
- * kosong hanya karena database belum tersambung.
+ * pemanggil memakai data contoh sebagai gantinya (berlabel contoh, dengan
+ * upload/Kunci/simpan persisten dinonaktifkan — lihat `kartuBolehPersist`),
+ * jadi papan tidak pernah kosong hanya karena database belum tersambung.
  */
 export async function muatKartu(sumber: SumberPapan): Promise<{
   kartu: KartuPdff[];
