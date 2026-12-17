@@ -298,7 +298,7 @@ export function IsiFormPoBaru({
             <tbody>
               {workcodes.map((w) => (
                 <tr key={w} className="border-t first:border-t-0">
-                  <td className="px-3 py-1.5 font-mono text-xs break-all">{w}</td>
+                  <td className="px-3 py-1.5 text-sm tabular-nums break-all">{w}</td>
                   <td className="w-10 px-2 py-1.5">
                     <Button
                       type="button"
@@ -335,7 +335,7 @@ export function IsiFormPoBaru({
           }}
           placeholder="PDFF_CSC-TOP-17_B-00_PRDN"
           aria-label="Workcode baru"
-          className="h-8 font-mono text-xs"
+          className="h-8 tabular-nums"
         />
       </div>
 

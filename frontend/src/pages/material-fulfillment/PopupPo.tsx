@@ -235,7 +235,7 @@ export function SaranMaterial({
             />
           ) : null}
           <span className="min-w-0 flex-1 truncate">{m.nama}</span>
-          <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
+          <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">
             {m.kode_bahan}
           </span>
         </button>
@@ -394,7 +394,7 @@ export function TabelItem({
                     ada, kolom ini boleh diketik — kode itu yang akan menjadi
                     kode master baris tersebut. */}
                 {b.materialId !== null || !bolehEdit ? (
-                  <span className="font-mono text-xs text-muted-foreground">
+                  <span className="text-sm tabular-nums text-muted-foreground">
                     {b.kode || '—'}
                   </span>
                 ) : (
@@ -403,7 +403,7 @@ export function TabelItem({
                     onChange={(e) => ubah(b.key, { kode: e.target.value })}
                     placeholder="MT-…"
                     aria-label={`Kode ${b.nama || 'material baru'}`}
-                    className="h-8 font-mono text-xs"
+                    className="h-8 tabular-nums"
                   />
                 )}
               </td>
@@ -892,7 +892,7 @@ export function IsiPopup({
               <tbody>
                 {form.workcodes.map((w) => (
                   <tr key={w} className="border-t first:border-t-0">
-                    <td className="px-3 py-1.5 font-mono text-xs break-all">{w}</td>
+                    <td className="px-3 py-1.5 text-sm tabular-nums break-all">{w}</td>
                     {/* Kolom tombol ikut hilang, bukan cuma isinya — kalau
                         `<td>`-nya tetap ada, tabel selaras dengan tabel di
                         bawahnya yang kehilangan satu kolom, dan baris workcode
@@ -949,7 +949,7 @@ export function IsiPopup({
               }}
               placeholder="PDFF_CSC-TOP-17_B-00_PRDN"
               aria-label="Workcode baru"
-              className="h-8 font-mono text-xs"
+              className="h-8 tabular-nums"
             />
           )}
         </div>

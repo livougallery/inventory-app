@@ -1724,7 +1724,7 @@ function SeksiWarnaUkuran({
                 <TableRow key={kunci}>
                   <TableCell className="px-3 py-2">
                     <div>{b.warna}</div>
-                    <div className="truncate font-mono text-xs text-muted-foreground">
+                    <div className="truncate text-xs tabular-nums text-muted-foreground">
                       {skuVarian(kartu, b.kode, b.ukuran)}
                     </div>
                   </TableCell>
@@ -4122,7 +4122,7 @@ function SeksiReceive({
                             : undefined
                         }
                       >
-                        <TableCell className="px-3 py-2 font-mono text-xs">#{k.urut}</TableCell>
+                        <TableCell className="px-3 py-2 text-xs tabular-nums">#{k.urut}</TableCell>
                         <TableCell className="px-3 py-2 text-xs">
                           {formatTanggal(k.tanggal)}
                         </TableCell>
@@ -4495,9 +4495,9 @@ function BarisBahanTabel({
       <TableCell className="px-3 py-2">{b.material}</TableCell>
       <TableCell className="px-3 py-2 text-muted-foreground">{b.varian}</TableCell>
       <TableCell className="px-3 py-2 text-muted-foreground">{b.berlaku}</TableCell>
-      <TableCell className="px-3 py-2 text-right font-mono text-xs">{b.perPcs}</TableCell>
-      <TableCell className="px-3 py-2 text-right font-mono text-xs">{b.total}</TableCell>
-      <TableCell className="px-3 py-2 text-right font-mono text-xs">{b.fifo}</TableCell>
+      <TableCell className="px-3 py-2 text-right tabular-nums">{b.perPcs}</TableCell>
+      <TableCell className="px-3 py-2 text-right tabular-nums">{b.total}</TableCell>
+      <TableCell className="px-3 py-2 text-right tabular-nums">{b.fifo}</TableCell>
       <TableCell className="px-3 py-2">
         {/*
           Pill Perlu Beli (permintaan pemilik 2026-10-27, contoh visualnya
@@ -4515,7 +4515,7 @@ function BarisBahanTabel({
         >
           {ready ? 'Ready' : 'Run Out'}
         </span>
-        <p className="mt-1 text-[11px] text-muted-foreground">
+        <p className="mt-1 text-[11px] tabular-nums text-muted-foreground">
           {b.status === 'kurang' ? `Beli ${angka(b.kurangQty ?? 0)} ${b.satuan}` : '—'}
         </p>
       </TableCell>

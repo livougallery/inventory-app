@@ -455,7 +455,7 @@ function DaftarRiwayat({ sku, batch }: { sku: string; batch: string }) {
               ini && 'border-foreground/30 bg-muted/40'
             )}
           >
-            <div className="flex items-center gap-2 font-mono font-semibold">
+            <div className="flex items-center gap-2 font-semibold tabular-nums">
               {e.batch}
               {ini && (
                 <Badge variant="secondary" className="px-1.5 text-[10px] uppercase">

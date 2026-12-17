@@ -69,7 +69,7 @@ export function IsiWarna({
         // tidak boleh diubah tampilannya. `tabular-nums` supaya kolom kode
         // pendek ini tetap sejajar saat dibandingkan baris per baris.
         render: (w) => (
-          <span className="font-mono text-muted-foreground tabular-nums">
+          <span className="text-muted-foreground tabular-nums">
             {w.kode}
           </span>
         ),
