@@ -4,7 +4,7 @@ import {
   DEFAULT_PRICING_PERSEN,
   hitungPricingHargaJual,
   normalisasiPricingPersen,
-} from '../src/pages/production-fulfillment/hpp';
+} from '../src/pages/production-fulfillment/hpp.ts';
 
 test('hitungPricingHargaJual menghitung nominal otomatis dari HPP × persentase komponen bawaan', () => {
   const hasil = hitungPricingHargaJual(100000);

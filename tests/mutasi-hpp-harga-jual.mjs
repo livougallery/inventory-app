@@ -1,26 +1,12 @@
 /**
- * Mutation test untuk pemeriksaan smoke "HPP & Harga Jual".
+ * Mutation test untuk smoke "HPP & Harga Jual" live.
  *
- * Tiap mutasi merusak SATU hal yang seharusnya dijaga smoke test, lalu test
- * dijalankan. Mutasi yang tidak membuat test gagal berarti pemeriksaannya
- * kosong — lulus tanpa memeriksa apa pun.
+ * Tiap mutasi merusak SATU hal yang dijaga smoke: baris current mapper,
+ * alasan spesifik, riwayat snapshot, payload anti-loop, gerbang popup live,
+ * dan ketiadaan fixture contoh. Mutasi yang tidak membuat smoke gagal
+ * berarti pemeriksaannya kosong.
  *
- * Kenapa ini ada, dan kenapa permanen: kelas kesalahan ini sudah dua kali
- * menimpa halaman-halaman di repo ini — check pertama kali hijau karena
- * memeriksa hal yang salah, bukan karena kodenya benar. Tiket halaman ini
- * mewajibkan tiga mutasi; daftar di bawah lebih panjang karena SETIAP check
- * punya mutasi yang membuktikannya, bukan cuma tiga yang diwajibkan — dan
- * sejak revisi pemilik 2026-10-08 (SKU Produk, section Report, popup
- * perhitungan + riwayat), tiap check baru itu juga punya mutasinya.
- *
- * Bukan test (jest tidak memungutnya: namanya bukan `*.test.js`), jadi ia
- * TIDAK dihapus setelah dipakai — ia alat yang dijalankan ulang tiap kali
- * halaman atau datanya berubah.
- *
- * Jalankan: `node tests/mutasi-hpp-harga-jual.mjs` (dari root repo).
- *
- * Lanjutkan run yang terhenti: `node tests/mutasi-hpp-harga-jual.mjs --dari=20`
- * (mulai dari mutasi ke-20). Pre-check tetap memeriksa SELURUH daftar.
+ * Jalankan: node tests/mutasi-hpp-harga-jual.mjs [--dari=N]
  */
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -31,503 +17,324 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const frontend = path.join(root, 'frontend');
 
 const HALAMAN = path.join(frontend, 'src/pages/HppHargaJual.tsx');
-const SHELL = path.join(frontend, 'src/components/Shell.tsx');
-const APP = path.join(frontend, 'src/App.tsx');
+const HPP = path.join(frontend, 'src/pages/production-fulfillment/hpp.ts');
+const SEKSI = path.join(frontend, 'src/pages/production-fulfillment/SeksiHppPrice.tsx');
+const MASTER = path.join(frontend, 'src/lib/masterData.ts');
+const KARTU = path.join(frontend, 'src/pages/production-fulfillment/KartuFulfillment.tsx');
+const POPUP = path.join(frontend, 'src/pages/production-fulfillment/PopupKartu.tsx');
 
 const MUTASI = [
-  // ===== Baris & angkanya =====
+  {
+    nama: 'daftar kartu live dipotong satu',
+    berkas: HALAMAN,
+    dari: 'return data.kartuHpp.map((kartu) => ({',
+    ke: 'return data.kartuHpp.slice(0, 3).map((kartu) => ({',
+    harusGagal: ['baris current per kartu live'],
+  },
+  {
+    nama: 'CMT tidak ikut total biaya mapper',
+    berkas: MASTER,
+    dari: 'totalBiaya += cmt * pcsKartu;',
+    ke: 'totalBiaya += 0;',
+    harusGagal: ['HPP Production dari Register+FIFO+CMT'],
+  },
+  {
+    nama: 'prefix LVU tidak dibuang dari design code',
+    berkas: HALAMAN,
+    dari: "const bersih = designCode.trim().toUpperCase().replace(/^(CSC|LVU|JCR)-/, '');",
+    ke: "const bersih = designCode.trim().toUpperCase().replace(/^(CSC|JCR)-/, '');",
+    harusGagal: ['SKU dari design code'],
+  },
+  {
+    nama: 'alasan belum Register diganti generik',
+    berkas: MASTER,
+    dari: 'Produk belum terdaftar di Register',
+    ke: 'Produk belum ada',
+    harusGagal: ['kartu CSC tertahan', 'popup tertahan', 'gerbang live CSC'],
+  },
+  {
+    nama: 'pembagi HPP White Label diganti 1',
+    berkas: MASTER,
+    dari: 'hitungHppWhiteLabel(actualProduct, actualLogistic, pcsKartu)',
+    ke: 'hitungHppWhiteLabel(actualProduct, actualLogistic, 1)',
+    harusGagal: ['HPP White Label dari tahapAkhir'],
+  },
+  {
+    nama: 'alasan payment product diganti generik',
+    berkas: MASTER,
+    dari: 'Total payment product belum diisi di Invoice Product.',
+    ke: 'Data belum lengkap.',
+    harusGagal: ['White Label belum bayar'],
+  },
+  {
+    nama: 'HPP null diubah jadi 0',
+    berkas: HALAMAN,
+    dari: "    hpp: kartu.hpp,\n    hargaJual: kartu.hargaJual,",
+    ke: "    hpp: kartu.hpp ?? 0,\n    hargaJual: kartu.hargaJual,",
+    harusGagal: ['tidak ada HPP nol karangan'],
+  },
+  {
+    nama: 'current ditandai sudah tersimpan',
+    berkas: HALAMAN,
+    dari: 'belumSnapshot: true,',
+    ke: 'belumSnapshot: false,',
+    harusGagal: ['riwayat snapshot lama plus current jujur'],
+  },
+  {
+    nama: 'batch snapshot dibuang',
+    berkas: HALAMAN,
+    dari: "batch: snap.batch || '—',",
+    ke: "batch: '—',",
+    harusGagal: ['riwayat snapshot lama', 'popup riwayat'],
+  },
+  {
+    nama: 'perubahan HPP selalu null',
+    berkas: HALAMAN,
+    dari: 'return ((kartu.hpp - sebelumnya.hpp) / sebelumnya.hpp) * 100;',
+    ke: 'return null;',
+    harusGagal: ['perubahan HPP dari snapshot sebelumnya'],
+  },
+  {
+    nama: 'rincian perhitungan popup dikosongkan',
+    berkas: HALAMAN,
+    dari: '{detail.baris.map((b, i) => (',
+    ke: '{detail.baris.slice(0, 0).map((b, i) => (',
+    harusGagal: ['popup perhitungan'],
+  },
+  {
+    nama: 'payload snapshot memuat baris tertahan',
+    berkas: HALAMAN,
+    dari: '.filter((b) => b.hpp !== null)',
+    ke: '.filter(() => true)',
+    harusGagal: ['payload snapshot hanya baris terhitung'],
+  },
+  {
+    nama: 'fingerprint snapshot dikosongkan',
+    berkas: HALAMAN,
+    dari: ".join(';');",
+    ke: ".join(';').slice(0, 0);",
+    harusGagal: ['fingerprint snapshot stabil'],
+  },
+  {
+    nama: 'payment product tahapAkhir tidak dibaca',
+    berkas: HPP,
+    dari: 'const product = kartu.tahapAkhir?.totalPaymentProduct;',
+    ke: 'const product = undefined;',
+    harusGagal: ['gerbang White Label mengabaikan shipment contoh', 'seksi White Label', 'badge White Label payment live'],
+  },
+  {
+    nama: 'gerbang White Label kosong dibolehkan lanjut',
+    berkas: HPP,
+    dari: `    const hasil = hppWhiteLabelKartu(kartu);
+    if (hasil.hpp === null) {
+      return {
+        bolehLanjut: false,`,
+    ke: `    const hasil = hppWhiteLabelKartu(kartu);
+    if (hasil.hpp === null) {
+      return {
+        bolehLanjut: true,`,
+    harusGagal: ['gerbang White Label kosong tetap macet'],
+  },
+  {
+    nama: 'material tanpa harga tidak jadi alasan',
+    berkas: HPP,
+    dari: 'if (b.harga === null && b.kategori !== KATEGORI_CMT) {',
+    ke: 'if (false) {',
+    harusGagal: ['gerbang Production kain generik'],
+  },
+  {
+    nama: 'CMT kosong tidak menahan gerbang',
+    berkas: HPP,
+    dari: 'const tanpaOngkosJahit = cmt === undefined || cmt === null || cmt <= 0;',
+    ke: 'const tanpaOngkosJahit = false;',
+    harusGagal: ['gerbang Production tanpa CMT macet'],
+  },
+  {
+    nama: 'HARGA_FIFO contoh diisi lagi',
+    berkas: HPP,
+    dari: 'export const HARGA_FIFO: Record<string, number> = {};',
+    ke: "export const HARGA_FIFO: Record<string, number> = { 'Kain Generik': 42000 };",
+    harusGagal: ['HARGA_FIFO contoh kosong', 'hpp.ts tanpa fixture'],
+  },
+  {
+    nama: 'loading halaman diganti generik',
+    berkas: HALAMAN,
+    dari: 'Memuat kartu Production, White Label, Register, dan FIFO…',
+    ke: 'Memuat…',
+    harusGagal: ['halaman Report loading live'],
+  },
+  {
+    nama: 'loading seksi Production diganti generik',
+    berkas: SEKSI,
+    dari: 'Memuat Register dan lapisan FIFO…',
+    ke: 'Memuat…',
+    harusGagal: ['seksi Production memuat Register FIFO'],
+  },
+  {
+    nama: 'fixture kartu contoh kembali ke halaman',
+    berkas: HALAMAN,
+    dari: "import { hitungPricingHargaJual } from './production-fulfillment/hpp';",
+    ke: "import { hitungPricingHargaJual } from './production-fulfillment/hpp'; // KARTU_PRODUCTION",
+    harusGagal: ['HppHargaJual.tsx tanpa fixture'],
+  },
+  {
+    nama: 'fixture shipment contoh kembali ke seksi',
+    berkas: SEKSI,
+    dari: "import { DetailPayment } from './DetailPayment';",
+    ke: "import { DetailPayment } from './DetailPayment'; // BARIS_SHIPMENT_CONTOH",
+    harusGagal: ['SeksiHppPrice.tsx tanpa fixture'],
+  },
+  {
+    nama: 'gerbang live siap ditutup',
+    berkas: HPP,
+    dari: `    return {
+      bolehLanjut: true,
+      alasan: null,
+      alasanList: [],
+      peringatan,
+      hpp,
+      sellingPrice: hargaJual(hpp, kartu.detail.pricingHargaJual),
+    };
+  }
 
-  {
-    nama: 'HPP White Label yang tertahan diubah null → 0 (keputusan pemilik)',
-    berkas: HALAMAN,
-    dari: "      sumber: 'White Label',\n      pcs: totalPcs(kartu),\n      hpp: g.hpp,",
-    ke: "      sumber: 'White Label',\n      pcs: totalPcs(kartu),\n      hpp: g.hpp ?? 0,",
-    // 0 terbaca "produk ini gratis" — justru itu `null` dipertahankan. Enam
-    // check harus menangkapnya: konsistensi status, larangan angka nol (data),
-    // perbandingan dengan mesin asli, dua lewat markup tabel tertahan
-    // (sel "—" hilang, "Rp 0" muncul), dan satu lewat popup kartu tertahan
-    // yang ikut berubah jadi "Rp 0".
-    //
-    // CATATAN soal tiket: tiket meminta check "7 baris Tertahan" ikut gagal di
-    // sini, dan itu TIDAK MUNGKIN — status turun dari `bolehLanjut`, bukan dari
-    // `hpp`, jadi hpp:0 tidak mengubah jumlah Tertahan (7 tetap 7). Yang gagal
-    // adalah pemeriksaan angkanya. Deviasi ini disengaja.
-    harusGagal: [
-      'konsistensi status/angka',
-      'hpp/harga jual 0',
-      'angka vs mesin',
-      'Rp 0 di tabel tertahan',
-      'baris tertahan menampilkan',
-      'angka popup tertahan',
-    ],
-  },
-  {
-    nama: 'rumus White Label ditukar memakai gerbang Production',
-    berkas: HALAMAN,
-    dari: "    const g = gerbangHpp(kartu, 'whitelabel', undefined, shipment ?? undefined);",
-    ke: "    const g = gerbangHpp(kartu, 'production', kartu.detail.ongkosJahit);",
-    // Kartu WL tidak punya ongkos jahit → semuanya tertahan dengan alasan
-    // Production. Luna Pants kehilangan angkanya, dan jumlah Terhitung turun.
-    harusGagal: ['jumlah Terhitung', 'angka vs mesin', 'Luna Pants', 'alasan tertahan'],
-  },
-  {
-    nama: 'label sumber White Label ditukar jadi "Production"',
-    berkas: HALAMAN,
-    dari: "      sumber: 'White Label',",
-    ke: "      sumber: 'Production',",
-    harusGagal: ['urutan White Label', 'label sumber', 'Luna Pants sumber/status'],
-  },
-  {
-    nama: 'urutan baris dibalik — White Label dulu',
-    berkas: HALAMAN,
-    dari: '  return [...produksi, ...whiteLabel];',
-    ke: '  return [...whiteLabel, ...produksi];',
-    harusGagal: ['urutan Production', 'urutan White Label'],
-  },
-  {
-    nama: 'daftar kartu White Label dipotong satu',
-    berkas: HALAMAN,
-    dari: '  const whiteLabel: BarisHarga[] = KARTU_WHITELABEL.map((kartu) => {',
-    ke: '  const whiteLabel: BarisHarga[] = KARTU_WHITELABEL.slice(0, 7).map((kartu) => {',
-    harusGagal: ['jumlah baris', 'urutan White Label', 'jumlah Tertahan'],
-  },
-  {
-    nama: 'kunci baris Production diseragamkan (id tidak unik)',
-    berkas: HALAMAN,
-    dari: "      id: kartu.id,\n      produk: kartu.productName,\n      sku: skuProduk(kartu),\n      batch: kartu.batch,\n      kartu,\n      sumber: 'Production',",
-    ke: "      id: 'x',\n      produk: kartu.productName,\n      sku: skuProduk(kartu),\n      batch: kartu.batch,\n      kartu,\n      sumber: 'Production',",
-    // Baris = kartu, dan kartu yang berbeda wajib punya kunci berbeda —
-    // kalau tidak, React memakai satu kunci untuk banyak baris.
-    harusGagal: ['id unik'],
-  },
-  {
-    nama: 'pcs Production diisi 0 (bukan dari kartunya)',
-    berkas: HALAMAN,
-    dari: "      sumber: 'Production',\n      pcs: totalPcs(kartu),",
-    ke: "      sumber: 'Production',\n      pcs: 0,",
-    harusGagal: ['pcs'],
-  },
-  {
-    nama: 'alasan tertahan dibuang (keterangan selalu null)',
-    berkas: HALAMAN,
-    dari: '        : g.alasan,\n    };\n  });\n\n  return [...produksi, ...whiteLabel];',
-    ke: '        : null,\n    };\n  });\n\n  return [...produksi, ...whiteLabel];',
-    // Kartu tertahan tanpa alasan = orang tidak tahu apa yang harus
-    // ditindak — dan halaman ini justru ada untuk itu.
-    harusGagal: ['alasan tertahan'],
-  },
-  {
-    nama: 'baris terhitung diberi keterangan (keterangan tidak lagi null)',
-    berkas: HALAMAN,
-    dari: "      status: g.bolehLanjut ? 'Terhitung' : 'Tertahan',\n      keterangan: g.alasan,",
-    ke: "      status: g.bolehLanjut ? 'Terhitung' : 'Tertahan',\n      keterangan: g.alasan ?? 'catatan',",
-    harusGagal: ['keterangan terhitung'],
-  },
-  {
-    nama: 'status White Label dipatok "Terhitung"',
-    berkas: HALAMAN,
-    dari: "      status: boleh ? 'Terhitung' : 'Tertahan',",
-    ke: "      status: 'Terhitung',",
-    harusGagal: ['jumlah Tertahan', 'konsistensi status/angka'],
-  },
+  const hasil = hppProduksi`,
+    ke: `    return {
+      bolehLanjut: false,
+      alasan: null,
+      alasanList: [],
+      peringatan,
+      hpp,
+      sellingPrice: hargaJual(hpp, kartu.detail.pricingHargaJual),
+    };
+  }
 
-  // ===== Kolom =====
-
+  const hasil = hppProduksi`,
+    harusGagal: ['gerbang live siap', 'badge HPP live siap', 'popup Lanjut live siap'],
+  },
   {
-    nama: 'urutan kolom SKU & Sumber ditukar',
+    nama: 'keadaan live memuat/error diabaikan gerbang',
+    berkas: HPP,
+    dari: "if (opsi.keadaanLive && opsi.keadaanLive.status !== 'siap') {",
+    ke: 'if (false) {',
+    harusGagal: ['gerbang live memuat', 'gerbang live error'],
+  },
+  {
+    nama: 'CMT kosong hasil live diabaikan',
+    berkas: HPP,
+    dari: `  if (cmt === undefined || cmt === null || cmt <= 0) {
+    alasan.push('Ongkos jahit (CMT) belum diisi — kartu macet di HPP & Price.');
+  }
+  const baris = (barisLive.detail?.baris ?? []).filter((b) => b.komponen !== 'Ongkos Jahit');`,
+    ke: `  if (false) {
+    alasan.push('Ongkos jahit (CMT) belum diisi — kartu macet di HPP & Price.');
+  }
+  const baris = (barisLive.detail?.baris ?? []).filter((b) => b.komponen !== 'Ongkos Jahit');`,
+    harusGagal: ['hasil live CMT kosong'],
+  },
+  {
+    nama: 'badge memuat mengaku lengkap',
+    berkas: KARTU,
+    dari: "return { teks: 'Memuat Register/FIFO…', lengkap: false };",
+    ke: "return { teks: 'Bukti HPP lengkap', lengkap: true };",
+    harusGagal: ['badge HPP live memuat'],
+  },
+  {
+    nama: 'badge error mengaku lengkap',
+    berkas: KARTU,
+    dari: "return { teks: 'Register/FIFO gagal dimuat', lengkap: false };",
+    ke: "return { teks: 'Bukti HPP lengkap', lengkap: true };",
+    harusGagal: ['badge HPP live error'],
+  },
+  {
+    nama: 'popup Lanjut selalu terbuka',
+    berkas: POPUP,
+    dari: 'bolehLanjutChat = gerbangChat.bolehLanjut;',
+    ke: 'bolehLanjutChat = true;',
+    harusGagal: ['popup Lanjut live memuat', 'popup Lanjut live error'],
+  },
+  {
+    nama: 'seksi lookup kartu live salah',
+    berkas: SEKSI,
+    dari: 'hasilHppLiveUntukKartu(kartu, live.perKartu.get(kartu.id))',
+    ke: "hasilHppLiveUntukKartu(kartu, live.perKartu.get('__tidak-ada'))",
+    harusGagal: ['seksi HPP live siap'],
+  },
+  {
+    nama: 'seksi error mengaku siap',
+    berkas: SEKSI,
+    dari: 'Register/FIFO belum bisa dimuat',
+    ke: 'Register/FIFO siap',
+    harusGagal: ['seksi HPP live error'],
+  },
+  {
+    nama: 'fingerprint snapshot tanpa batch',
     berkas: HALAMAN,
-    dari: "    { key: 'sku', label: 'SKU Produk', value: (r) => r.sku },\n    {\n      key: 'sumber',\n      label: 'Sumber',\n      value: (r) => r.sumber,\n      jenis: 'badge',\n      filterOptions: ['Production', 'White Label'],\n    },",
-    ke: "    {\n      key: 'sumber',\n      label: 'Sumber',\n      value: (r) => r.sumber,\n      jenis: 'badge',\n      filterOptions: ['Production', 'White Label'],\n    },\n    { key: 'sku', label: 'SKU Produk', value: (r) => r.sku },",
-    harusGagal: ['urutan kolom'],
+    dari: "batch: snapshot.batch ?? '',",
+    ke: "batch: '',",
+    harusGagal: ['snapshot batch beda', 'fingerprint snapshot mencakup'],
   },
   {
-    nama: 'filter kolom Sumber dikosongkan',
+    nama: 'fingerprint snapshot tanpa detail',
     berkas: HALAMAN,
-    dari: "    filterOptions: ['Production', 'White Label'],",
-    ke: '    filterOptions: [],',
-    harusGagal: ['filterOptions sumber'],
+    dari: 'detail: snapshot.detail ?? {},',
+    ke: 'detail: {},',
+    harusGagal: ['snapshot detail beda'],
   },
   {
-    nama: 'filter kolom Status kehilangan "Tertahan"',
+    nama: 'fingerprint snapshot tanpa harga jual',
     berkas: HALAMAN,
-    dari: "    filterOptions: ['Terhitung', 'Tertahan'],",
-    ke: "    filterOptions: ['Terhitung'],",
-    harusGagal: ['filterOptions status'],
+    dari: 'harga_jual: snapshot.harga_jual ?? null,',
+    ke: 'harga_jual: null,',
+    harusGagal: ['snapshot harga jual beda'],
   },
   {
-    nama: 'kolom HPP memakai jenis "angka" (null tidak lagi "—")',
+    nama: 'fingerprint snapshot tanpa workcode design sumber',
     berkas: HALAMAN,
-    dari: "  { key: 'hpp', label: 'HPP / pcs', value: (r) => r.hpp, jenis: 'uang' },",
-    ke: "  { key: 'hpp', label: 'HPP / pcs', value: (r) => r.hpp, jenis: 'angka' },",
-    harusGagal: ['jenis kolom uang'],
+    dari: `    sumber: snapshot.sumber ?? '',
+    workcode: snapshot.workcode ?? '',
+    design_code: snapshot.design_code ?? '',`,
+    ke: `    sumber: '',
+    workcode: '',
+    design_code: '',`,
+    harusGagal: ['fingerprint snapshot mencakup'],
   },
   {
-    nama: 'lebar kolom produk tidak lagi dibatasi',
+    nama: 'payload snapshot tanpa dedupe',
     berkas: HALAMAN,
-    dari: "      lebar: 'max-w-44',",
-    ke: "      lebar: 'max-w-40',",
-    harusGagal: ['lebar kolom'],
+    dari: '.filter((snapshot) => !sudahAda.has(fingerprintSatuSnapshot(snapshot)))',
+    ke: '.filter(() => true)',
+    harusGagal: ['snapshot sama persis tidak disimpan ulang'],
   },
   {
-    nama: 'warna badge "Terhitung" tidak lagi hijau',
+    nama: 'riwayat current beda disembunyikan',
     berkas: HALAMAN,
-    dari: "    warna: (r) => (r.status === 'Terhitung' ? 'hijau' : 'kuning'),",
-    ke: "    warna: (r) => (r.status === 'Terhitung' ? 'netral' : 'kuning'),",
-    harusGagal: ['warna status'],
+    dari: 'if (!samaDenganTerakhir) {',
+    ke: 'if (false) {',
+    harusGagal: ['riwayat current beda', 'riwayat snapshot lama plus current'],
   },
   {
-    nama: 'label field pencarian diubah',
+    nama: 'riwayat current sama didobelkan',
     berkas: HALAMAN,
-    dari: "  { label: 'Produk', get: (r) => r.produk },",
-    ke: "  { label: 'Nama Produk', get: (r) => r.produk },",
-    harusGagal: ['label pencarian'],
+    dari: 'if (!samaDenganTerakhir) {',
+    ke: 'if (true) {',
+    harusGagal: ['riwayat current sama persis tidak dobel'],
   },
   {
-    nama: 'field pencarian Produk membaca SKU',
+    nama: 'delta dari snapshot pertama bukan terakhir',
     berkas: HALAMAN,
-    dari: "  { label: 'Produk', get: (r) => r.produk },",
-    ke: "  { label: 'Produk', get: (r) => r.sku },",
-    harusGagal: ['isi pencarian'],
+    dari: 'const sebelumnya = indeks >= 0 ? seDesign[indeks] : undefined;',
+    ke: 'const sebelumnya = seDesign[0];',
+    harusGagal: ['delta snapshot dari snapshot terakhir'],
   },
-
-  // ===== Halaman lewat rutenya =====
-
   {
-    nama: 'banner menyebut jumlah kolom yang salah',
+    nama: 'delta tercatat membandingkan dirinya',
     berkas: HALAMAN,
-    dari: '      <BannerPratinjau modul="HPP & Harga Jual" jumlahKolom={kolom.length} />',
-    ke: '      <BannerPratinjau modul="HPP & Harga Jual" jumlahKolom={7} />',
-    harusGagal: ['banner'],
-  },
-  {
-    nama: 'tabel hanya diberi 10 baris (bukan 18)',
-    berkas: HALAMAN,
-    dari: '        rows={baris}',
-    ke: '        rows={baris.slice(0, 10)}',
-    // Footer paginasi menampilkan TOTAL baris yang diterima tabel — di sini
-    // "of 18" berubah jadi "of 10", dan itulah satu-satunya tempat totalnya
-    // terlihat di markup (halaman 1 hanya merender 10 baris pertama).
-    harusGagal: ['footer paginasi'],
-  },
-  {
-    nama: 'label kolom "Keterangan" diubah',
-    berkas: HALAMAN,
-    dari: "  { key: 'keterangan', label: 'Keterangan', value: (r) => r.keterangan, lebar: 'max-w-72' },",
-    ke: "  { key: 'keterangan', label: 'Catatan', value: (r) => r.keterangan, lebar: 'max-w-72' },",
-    harusGagal: ['header kolom'],
-  },
-  {
-    nama: 'sel HPP selalu bernilai 0',
-    berkas: HALAMAN,
-    dari: "  { key: 'hpp', label: 'HPP / pcs', value: (r) => r.hpp, jenis: 'uang' },",
-    ke: "  { key: 'hpp', label: 'HPP / pcs', value: () => 0, jenis: 'uang' },",
-    // Membuktikan check "Rp 0" membaca MARKUP, bukan cuma data: nilai 0 di
-    // sel (bukan di `susunBaris`) hanya terlihat lewat render.
-    harusGagal: ['Rp 0 di markup'],
-  },
-  {
-    nama: 'route di App.tsx diganti nama',
-    berkas: APP,
-    dari: '      <Route path="/modul/hpp-harga-jual" element={',
-    ke: '      <Route path="/modul/hpp-harga-jual-baru" element={',
-    // Halaman jatuh ke fallback "Coming soon..." — rute, banner, footer, dan
-    // header kolom harus ikut gagal.
-    harusGagal: ['rute', 'banner', 'footer paginasi', 'header kolom'],
-    // Breadcrumb TIDAK ikut gagal, dan itu bukan kebetulan: ia dibangun dari
-    // URL + daftar menu, bukan dari rute yang cocok. Mengganti nama rute tidak
-    // mengubah URL, jadi breadcrumb-nya tetap benar. Asersi ini yang menjaga
-    // pembagian itu — kalau suatu saat breadcrumb ikut gagal, berarti ia mulai
-    // bergantung pada rute, dan itu perubahan perilaku yang perlu dilihat.
-    tidakBolehGagal: ['breadcrumb'],
-  },
-
-  // ===== Menu sidebar =====
-
-  {
-    nama: 'entri menu HPP & Harga Jual dihapus',
-    berkas: SHELL,
-    dari: "  {\n    path: '/modul/hpp-harga-jual',\n    label: 'HPP & Harga Jual',\n    // Panah naik, bukan kalkulator: kalkulator sudah dipakai \"HPP\" di\n    // Master Data, dan dua ikon yang sama membuat barisnya sulit dibedakan\n    // saat sidebar dipindai cepat.\n    icon: TrendingUp,\n    section: 'Report',\n  },\n",
-    ke: '',
-    // Menghapus entri dari `menuReport` (section Report tetap ada, kosong):
-    // menu, posisi, label, breadcrumb (item.section hilang), dan jumlah entri
-    // (0×, bukan 1×) semuanya harus gagal.
-    harusGagal: ['menu', 'section menu', 'label menu', 'breadcrumb', 'entri ganda'],
-  },
-  {
-    nama: 'entri menu disalin ke modulBaru (dua entri)',
-    berkas: SHELL,
-    dari: "const modulBaru: NavItem[] = [\n  { path: '/modul/material', label: 'Material', icon: Package, section: 'Master Data' },",
-    ke: "const modulBaru: NavItem[] = [\n  { path: '/modul/hpp-harga-jual', label: 'HPP & Harga Jual', icon: TrendingUp, section: 'Master Data' },\n  { path: '/modul/material', label: 'Material', icon: Package, section: 'Master Data' },",
-    // Salinan di Master Data membuat kemunculan PERTAMA `/modul/hpp-harga-jual`
-    // berada sebelum section Report (posisi salah) DAN totalnya 2× — plus
-    // breadcrumb membaca salinan itu dan kehilangan induk "Report".
-    harusGagal: ['section menu', 'entri ganda', 'breadcrumb'],
-  },
-  {
-    nama: 'section menu dihapus (breadcrumb kehilangan induk)',
-    berkas: SHELL,
-    dari: "    icon: TrendingUp,\n    section: 'Report',",
-    ke: '    icon: TrendingUp,',
-    harusGagal: ['breadcrumb'],
-  },
-  {
-    nama: 'section Report dipindah ke atas Progress',
-    berkas: SHELL,
-    dari: "  {\n    title: 'Progress',\n    items: papanProgress,\n  },\n  {\n    title: 'Report',\n    items: menuReport,\n  },\n];",
-    ke: "  {\n    title: 'Report',\n    items: menuReport,\n  },\n  {\n    title: 'Progress',\n    items: papanProgress,\n  },\n];",
-    // Urutan section diperiksa, bukan cuma keberadaannya: Report yang muncul
-    // di atas Progress berarti laporan ikut ke tengah alur kerja — kebalikan
-    // dari keputusan pemilik (paling bawah).
-    harusGagal: ['urutan section'],
-  },
-
-  // ===== SKU Produk (revisi 2026-10-08) =====
-
-  {
-    nama: 'skuProduk() kehilangan prefix "LVU-"',
-    berkas: HALAMAN,
-    dari: "  return `LVU-${kartu.detail.designCode.replace(/^CSC-/, '')}`;",
-    ke: "  return `${kartu.detail.designCode.replace(/^CSC-/, '')}`;",
-    harusGagal: ['SKU Elodie', 'SKU Luna', 'SKU semua kartu'],
-  },
-  {
-    nama: 'skuProduk() tidak membuang prefix "CSC-"',
-    berkas: HALAMAN,
-    dari: "replace(/^CSC-/, '')",
-    ke: "replace(/^XX-/, '')",
-    // designCode asli berawalan CSC- (diverifikasi lewat data-kanban.ts), jadi
-    // tanpa replace ini SKU-nya jadi "LVU-CSC-TOP-17". Check "SKU semua kartu"
-    // TIDAK ikut gagal — ia membandingkan baris dengan helper yang sama-sama
-    // bermutasi, jadi keduanya sepakat; yang menjaga larangan CSC- adalah
-    // check "sisa CSC-".
-    harusGagal: ['SKU Elodie', 'SKU Luna', 'sisa CSC- di SKU'],
-  },
-  {
-    nama: 'sepuluh baris Production diberi akhiran varian (skuProduk + "-S")',
-    berkas: HALAMAN,
-    dari: "      sku: skuProduk(kartu),\n      batch: kartu.batch,\n      kartu,\n      sumber: 'Production',",
-    ke: "      sku: `${skuProduk(kartu)}-S`,\n      batch: kartu.batch,\n      kartu,\n      sumber: 'Production',",
-    // Check "SKU semua kartu" membandingkan SETIAP baris dengan helper aslinya;
-    // Elodie (baris pertama) ikut berubah, jadi dua check SKU gagal sekaligus.
-    harusGagal: ['SKU Elodie', 'SKU semua kartu'],
-  },
-  {
-    nama: 'label kolom "SKU Produk" dikembalikan jadi "Workcode"',
-    berkas: HALAMAN,
-    dari: "    { key: 'sku', label: 'SKU Produk', value: (r) => r.sku },",
-    ke: "    { key: 'sku', label: 'Workcode', value: (r) => r.sku },",
-    harusGagal: ['label kolom SKU', 'header SKU'],
-  },
-  {
-    nama: 'field pencarian SKU membaca produk',
-    berkas: HALAMAN,
-    dari: "  { label: 'SKU Produk', get: (r) => r.sku },",
-    ke: "  { label: 'SKU Produk', get: (r) => r.produk },",
-    harusGagal: ['isi pencarian'],
-  },
-  {
-    nama: 'placeholder pencarian diganti "Cari…" (tidak lagi menyebut SKU)',
-    berkas: HALAMAN,
-    dari: 'searchPlaceholder="Cari produk atau SKU…"',
-    ke: 'searchPlaceholder="Cari…"',
-    harusGagal: ['placeholder pencarian'],
-  },
-
-  // ===== Popup: perhitungan =====
-
-  {
-    nama: 'tombol keyboard produk kehilangan aria-label',
-    berkas: HALAMAN,
-    dari: '          aria-label={`Buka detail HPP ${r.produk}`}\n',
-    ke: '',
-    harusGagal: ['tombol keyboard produk'],
-  },
-  {
-    nama: 'pill SKU di header popup dihapus',
-    berkas: HALAMAN,
-    dari: '          <Badge variant="outline" className="font-mono">\n            {baris.sku}\n          </Badge>',
-    ke: '',
-    harusGagal: ['header popup'],
-  },
-  {
-    nama: 'batch di header popup dipatok "B-00"',
-    berkas: HALAMAN,
-    dari: '            Batch <span className="font-medium text-foreground">{baris.batch}</span>',
-    ke: '            Batch <span className="font-medium text-foreground">B-00</span>',
-    // Kartu pertama (Elodie) memang B-00, jadi check header Elodie tetap lolos —
-    // yang menangkapnya check header Luna, yang membandingkan dengan batch
-    // baris Luna sendiri (B-01).
-    harusGagal: ['batch/pcs popup Luna'],
-  },
-  {
-    nama: 'stat HPP popup dipatok 1 (bukan dari barisnya)',
-    berkas: HALAMAN,
-    dari: "{hpp === null ? '—' : rupiah(hpp)}",
-    ke: "{hpp === null ? '—' : rupiah(1)}",
-    harusGagal: ['stat box Elodie'],
-  },
-  {
-    nama: 'stat total biaya popup dipatok 1',
-    berkas: HALAMAN,
-    dari: "{totalBiaya === null ? '—' : rupiah(totalBiaya)}",
-    ke: "{totalBiaya === null ? '—' : rupiah(1)}",
-    harusGagal: ['stat box Elodie'],
-  },
-  {
-    nama: 'label margin harga jual dipatok 2,5 (lepas dari MARGIN_HARGA_JUAL)',
-    berkas: HALAMAN,
-    dari: "HPP × {String(MARGIN_HARGA_JUAL).replace('.', ',')}",
-    ke: 'HPP × 2,5',
-    // Label yang lepas dari konstanta akan berbohong begitu margin global
-    // berubah — check "label margin" menahannya.
-    harusGagal: ['label margin'],
-  },
-  {
-    nama: 'garis bagi Production membulatkan (rupiah, bukan rupiahPresisi)',
-    berkas: HALAMAN,
-    dari: 'kanan={`${rupiah(hasil.totalBiaya)} ÷ ${hasil.jumlahPcsJadi} = ${rupiahPresisi(hpp)}`}',
-    ke: 'kanan={`${rupiah(hasil.totalBiaya)} ÷ ${hasil.jumlahPcsJadi} = ${rupiah(hpp)}`}',
-    harusGagal: ['garis bagi Elodie'],
-  },
-  {
-    nama: 'garis bagi Production memakai pcs yang salah (bukan pcs jadi)',
-    berkas: HALAMAN,
-    dari: 'kanan={`${rupiah(hasil.totalBiaya)} ÷ ${hasil.jumlahPcsJadi} = ${rupiahPresisi(hpp)}`}',
-    ke: 'kanan={`${rupiah(hasil.totalBiaya)} ÷ ${hasil.jumlahPcsJadi + 1} = ${rupiahPresisi(hpp)}`}',
-    // Yang diperiksa check "isi garis bagi Elodie" adalah KANAN-nya
-    // ("16.225.520 ÷ 145"): pcs jadi diganti angka lain harus ketahuan dari
-    // sana. Kiri-nya tetap benar, jadi check "garis bagi Elodie" (yang mencari
-    // "Rp 111.900,14") tidak ikut gagal.
-    harusGagal: ['isi garis bagi Elodie'],
-  },
-  {
-    nama: 'kolom "Harga FIFO" tabel perhitungan diubah',
-    berkas: HALAMAN,
-    dari: '<TableHead className="text-right">Harga FIFO</TableHead>',
-    ke: '<TableHead className="text-right">Harga</TableHead>',
-    harusGagal: ['tabel perhitungan'],
-  },
-  {
-    nama: 'label total tabel perhitungan diganti (ongkos jahit hilang dari judul)',
-    berkas: HALAMAN,
-    dari: 'Total biaya bahan + ongkos jahit',
-    ke: 'Total',
-    harusGagal: ['tabel perhitungan'],
-  },
-
-  // ===== Popup: White Label =====
-
-  {
-    nama: 'lookup shipment popup diabaikan (selalu tanpa shipment)',
-    berkas: HALAMAN,
-    dari: '    baris.sumber === \'White Label\' ? barisShipmentUntuk(baris.kartu, barisContoh).baris : null;',
-    ke: "    baris.sumber === 'White Label' ? null : null;",
-    harusGagal: ['shipment WL', 'komponen WL', 'garis bagi WL'],
-  },
-  {
-    nama: 'sel pembelian produk WL memakai ongkos kirim',
-    berkas: HALAMAN,
-    dari: '              {rupiah(shipment.actualIdrPaidProduct)}\n',
-    ke: '              {rupiah(shipment.actualIdrPaidLogistic)}\n',
-    // Angka pembelian produk (5.200.000) hilang dari popup — check "komponen
-    // WL" mencari KEDUA angka, jadi yang satu ini ketahuan. Check "garis bagi
-    // WL" tidak ikut gagal: total di garis bagi dihitung dari `shipment`,
-    // bukan dari sel yang dimutasi.
-    harusGagal: ['komponen WL'],
-  },
-  {
-    nama: 'baris kode shipment/vendor di bawah tabel WL dihapus',
-    berkas: HALAMAN,
-    dari: 'Shipment {shipment.codeShipment} · {shipment.namaSupplier}',
-    ke: 'Shipment',
-    harusGagal: ['shipment WL'],
-  },
-
-  // ===== Popup: riwayat =====
-
-  {
-    nama: 'entri riwayat Elodie B-00 dihapus',
-    berkas: HALAMAN,
-    dari: "    { batch: 'B-00', tanggal: '26 May 2026', pcs: 145, hpp: 111900.14, hargaJual: 268560.34 },\n",
-    ke: '',
-    // Menghapus entri "ini" (batch kartu Elodie): tanda "ini" hilang, jumlah
-    // entri di label tab turun jadi 3, dan check delta (yang menunggu 3 delta)
-    // ikut gagal karena pembandingnya hilang.
-    harusGagal: ['riwayat Elodie', 'tanda ini', 'label tab', 'delta riwayat'],
-  },
-  {
-    nama: 'tanda "ini" dibandingkan dengan SKU, bukan batch',
-    berkas: HALAMAN,
-    dari: '        const ini = e.batch === batch;',
-    ke: '        const ini = e.batch === sku;',
-    harusGagal: ['tanda ini'],
-  },
-  {
-    nama: 'badge delta dihapus dari baris riwayat',
-    berkas: HALAMAN,
-    dari: '{formatDelta(e.hpp, sebelumnya)}',
-    ke: '{sebelumnya === null ? \'—\' : \'—\'}',
-    harusGagal: ['delta riwayat', 'delta Luna'],
-  },
-  {
-    nama: 'label tab riwayat tidak lagi membawa jumlah entri',
-    berkas: HALAMAN,
-    dari: '<TabsTrigger value="riwayat">Riwayat HPP ({riwayat.length})</TabsTrigger>',
-    ke: '<TabsTrigger value="riwayat">Riwayat HPP</TabsTrigger>',
-    harusGagal: ['label tab', 'label tab Luna'],
-  },
-  {
-    nama: 'empty state riwayat dibuang (daftar kosong tanpa penjelasan)',
-    berkas: HALAMAN,
-    dari: '        Belum ada riwayat HPP untuk SKU ini.',
-    ke: '        ',
-    harusGagal: ['empty state riwayat'],
-  },
-  {
-    nama: 'riwayat Luna B-02 diubah (delta tidak lagi +2,0%)',
-    berkas: HALAMAN,
-    dari: "    { batch: 'B-02', tanggal: '12 Mar 2026', pcs: 50, hpp: 129400, hargaJual: 310560 },",
-    ke: "    { batch: 'B-02', tanggal: '12 Mar 2026', pcs: 50, hpp: 129500, hargaJual: 310560 },",
-    // Check "delta Luna" ikut menghitung ulang dari riwayat yang SAMA, jadi
-    // ia tetap konsisten dan TIDAK gagal — yang menangkapnya check literal
-    // "+2,0%": angka mockup-nya dipatok, bukan sekadar dihitung ulang.
-    harusGagal: ['delta literal Luna'],
-  },
-  {
-    nama: 'formatDelta membalik tanda (turun terbaca naik)',
-    berkas: HALAMAN,
-    dari: "  const tanda = persen < 0 ? '−' : '+';",
-    ke: "  const tanda = persen < 0 ? '+' : '−';",
-    // Dua check delta lama dihitung ulang lewat formatDelta yang SAMA dengan
-    // halaman, jadi keduanya tetap "konsisten" saat tandanya dibalik. Yang
-    // gagal cuma check literal — dan itu tepat gunanya dipatok.
-    harusGagal: ['delta literal Elodie', 'delta literal Luna'],
-  },
-  {
-    nama: 'formatDelta memakai titik desimal (bukan koma)',
-    berkas: HALAMAN,
-    dari: ".toFixed(1).replace('.', ',')",
-    ke: '.toFixed(1)',
-    harusGagal: ['delta literal Elodie', 'delta literal Luna'],
-  },
-
-  // ===== Popup: kartu tertahan =====
-
-  {
-    nama: 'alasan tertahan di popup dibuang (teks selalu kosong)',
-    berkas: HALAMAN,
-    dari: "      <p>{teks ?? 'HPP belum bisa dihitung.'}</p>",
-    ke: '      <p></p>',
-    harusGagal: ['alasan di popup tertahan'],
+    dari: 'fingerprintSatuSnapshot(payloadDariSnapshot(seDesign[indeks])) === fpCurrent',
+    ke: 'false',
+    harusGagal: ['delta snapshot tercatat terhadap sebelumnya'],
   },
 ];
 
-// `--dari=N` (1-based) menjalankan hanya mutasi ke-N dan seterusnya — untuk
-// melanjutkan run yang terhenti. Di mesin ini harness pernah di-kill sistem
-// saat memory kritis: TerminateProcess melewati blok `finally`, jadi berkas
-// yang sedang dimutasi ditinggal rusak dan harus dipulihkan dulu
-// (.scratch/hpp-restore.ps1) sebelum run berikutnya. Pre-check di bawah tetap
-// memeriksa SELURUH daftar, bukan hanya irisan yang dijalankan.
 const argDari = process.argv.find((a) => a.startsWith('--dari='));
 const nomorDari = argDari ? Number(argDari.slice('--dari='.length)) : 1;
 if (!Number.isInteger(nomorDari) || nomorDari < 1 || nomorDari > MUTASI.length) {
@@ -622,7 +429,7 @@ const jalankan = () => {
   // `\s*` wajib: separuh pemanggilan `salah()` menaruh labelnya di baris
   // berikutnya (`salah(\n      'urutan Production',`). Tanpa itu, check-check
   // itu terlihat "tidak ada" dan coverage-nya lolos karena alasan yang salah.
-  const labelSmoke = [...isiSmoke.matchAll(/salah\(\s*'([^']+)'/g)].map((x) => x[1]);
+  const labelSmoke = [...isiSmoke.matchAll(/cek\(\s*'([^']+)'/g)].map((x) => x[1]);
   const semuaHarusGagal = MUTASI.flatMap((m) => m.harusGagal);
   const takTercakup = labelSmoke.filter(
     (label) => !semuaHarusGagal.some((h) => label.includes(h))
@@ -675,7 +482,7 @@ for (const m of MUTASI.slice(mulaiDari)) {
     continue;
   }
 
-  // Label yang dilaporkan `salah()` adalah argumen pertamanya, bukan teks OK.
+  // Label yang dilaporkan cek() adalah argumen pertamanya, bukan teks OK.
   const gagal = [...hasil.keluaran.matchAll(/^  GAGAL (.+?) —/gm)].map((x) => x[1]);
 
   // Keluar non-zero TANPA satu pun baris GAGAL berarti testnya tidak sampai ke

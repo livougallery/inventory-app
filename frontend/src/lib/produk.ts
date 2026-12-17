@@ -9,9 +9,8 @@
 // berbeda — dan bedanya baru ketahuan saat presentasi, ketika nama produk yang
 // baru saja dipilih di Register tidak muncul sebagai saran di form produksi.
 //
-// BELUM TERHUBUNG DATABASE. Ini contoh, sama seperti `barisContoh` di
-// Product.tsx dan `KARTU_PRODUCTION` di data-kanban.ts. Koneksinya dikerjakan
-// setelah tampilan disetujui — lihat BannerPratinjau di halamannya.
+// Register membaca database; katalog di file ini hanya cadangan picker
+// Tambah Produksi bila pemuatan Register gagal. Master Data tidak memakainya.
 
 // Tipe-tipe ini idealnya tinggal di `lib/`, bukan dibaca dari dalam `pages/` —
 // arah import seperti ini bikin `lib` bergantung ke halaman, dan nanti bikin

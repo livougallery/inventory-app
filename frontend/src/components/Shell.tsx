@@ -5,9 +5,6 @@ import {
   LayoutDashboard,
   Package,
   ShoppingCart,
-  Hammer,
-  FileText,
-  Users,
   ChevronLeft,
   ChevronRight,
   Shirt,
@@ -39,59 +36,17 @@ interface NavSection {
   items: NavItem[];
 }
 
-// ===== Saklar mode presentasi =====
+// ===== Model baru saja (keputusan pemilik, 2026-12-10) =====
 //
-// `true`  → sidebar hanya berisi menu pratinjau, terbagi ke dua section:
-//           "Master Data" (modul berbentuk tabel) dan "PROGRESS" (papan
-//           kanban). Dipakai saat merekam video untuk owner, supaya tidak ada
-//           halaman lama yang belum sesuai rancangan baru ikut terlihat.
-// `false` → sidebar lengkap seperti semula.
-//
-// Jumlah entrinya sengaja TIDAK ditulis di sini. Angka seperti "7 modul" sudah
-// dua kali meleset begitu satu modul dipecah jadi dua menu — dan tidak ada test
-// yang menghitungnya, jadi yang salah cuma komentar yang dibaca orang
-// berikutnya. Yang perlu diketahui dari komentar ini adalah BENTUKnya (dua
-// section, satu berisi tabel dan satu berisi papan), bukan jumlahnya.
-//
-// Satu saklar, bukan menghapus menu satu per satu: begitu video selesai,
-// cukup balikkan nilai ini dan semua menu lama kembali persis seperti
-// sebelumnya — tanpa perlu mengingat apa saja yang tadi disembunyikan.
-const MODE_VIDEO = true;
-
-/**
- * Path yang diblokir selama mode video — semua halaman di luar menu pratinjau.
- *
- * Menyembunyikan menu saja tidak cukup: halaman lama tetap bisa dibuka lewat
- * URL, dan saat merekam video itu mudah terjadi tidak sengaja — misal tombol
- * "kembali" di browser. Daftar ini dipakai App.tsx untuk mengalihkannya.
- *
- * `/modul/material-grid` ikut di sini meski bukan halaman lama: rutenya ada di
- * App.tsx dan tidak muncul di sidebar mana pun, jadi tanpa entri ini ia satu-
- * satunya halaman di luar tujuh modul yang masih bisa terbuka di tengah
- * perekaman. Halaman prototipe pembanding memang bukan bagian dari alur yang
- * direkam.
- */
-export const PATH_DIBLOKIR_VIDEO: string[] = [
-  '/',
-  '/stok-material',
-  '/pembelian-material',
-  '/master-data',
-  '/bom',
-  '/vendors',
-  '/products',
-  '/purchase-orders',
-  '/production-batches',
-  '/hpp',
-  '/modul/material-grid',
-];
-
-/** Path yang dituju bila membuka halaman yang diblokir saat mode video. */
-export const TUJUAN_VIDEO = '/modul/material';
-
-// Mode video aktif diekspor supaya App.tsx memakai SUMBER yang sama untuk
-// memutuskan kapan pengalihan dipasang. Kalau masing-masing punya saklar
-// sendiri, cepat atau lambat keduanya tidak sinkron.
-export const MODE_VIDEO_AKTIF = MODE_VIDEO;
+// Dulu di sini ada saklar mode presentasi: selama menyala, sidebar hanya
+// berisi modul baru dan halaman model lama dialihkan. Saklar itu dimatikan
+// 2026-12-09 menjelang live — tapi menu model lama yang ikut kembali
+// (Stok Material, Pembelian Material, BOM, Vendor, Products, Purchase
+// Orders, Production Batches, HPP lama) ternyata tidak diinginkan lagi.
+// Pemilik memutuskan model lama dihilangkan seluruhnya: sidebar hanya
+// Dashboard + modul model baru, dan URL model lama dialihkan ke padanan
+// barunya di App.tsx. Berkas halaman lamanya masih ada di repo (belum
+// dihapus) — yang dicabut menunya dan rutenya.
 
 // Modul pratinjau sesuai daftar kolom owner, 7 September 2026 — semuanya
 // berbentuk tabel dengan daftar kolom yang panjang, jadi semuanya tinggal di
@@ -182,11 +137,11 @@ const menuReport: NavItem[] = [
   },
 ];
 
-// Mode video: modul pratinjau dalam empat section — Master Data (tabel),
-// Register (pencatatan produk), Progress (papan), dan Report (hasil yang
-// dibaca, paling bawah). Urutannya mengikuti alur kerja: data induk dulu,
-// lalu pencatatan, lalu pekerjaan yang sedang berjalan, terakhir laporannya.
-const navSectionsVideo: NavSection[] = [
+// Modul model baru dalam empat section — Master Data (tabel), Register
+// (pencatatan produk), Progress (papan), dan Report (hasil yang dibaca,
+// paling bawah). Urutannya mengikuti alur kerja: data induk dulu, lalu
+// pencatatan, lalu pekerjaan yang sedang berjalan, terakhir laporannya.
+const sectionModelBaru: NavSection[] = [
   {
     title: 'Master Data',
     items: modulBaru,
@@ -205,106 +160,14 @@ const navSectionsVideo: NavSection[] = [
   },
 ];
 
-const navSections: NavSection[] = MODE_VIDEO
-  ? navSectionsVideo
-  : [
+// Sidebar: Dashboard paling atas (tanpa judul section — ia halaman muka,
+// bukan bagian dari kelompok mana pun), lalu empat section model baru.
+const navSections: NavSection[] = [
   {
     items: [{ path: '/', label: 'Dashboard', icon: LayoutDashboard }],
   },
-  {
-    title: 'Master Data',
-    items: [
-      {
-        path: '/stok-material',
-        label: 'Stok Material',
-        icon: Package,
-        section: 'Master Data',
-      },
-      {
-        path: '/pembelian-material',
-        label: 'Pembelian Material',
-        icon: ShoppingCart,
-        section: 'Master Data',
-      },
-      {
-        path: '/bom',
-        label: 'Bill of Materials',
-        icon: FileText,
-        roles: ['admin', 'production'],
-        section: 'Master Data',
-      },
-      {
-        path: '/vendors',
-        label: 'Vendor Management',
-        icon: Users,
-        roles: ['admin', 'purchasing'],
-        section: 'Master Data',
-      },
-    ],
-  },
-  {
-    title: 'Produksi',
-    items: [
-      {
-        path: '/products',
-        label: 'Products',
-        icon: Package,
-        roles: ['admin', 'production'],
-        section: 'Produksi',
-      },
-      {
-        path: '/purchase-orders',
-        label: 'Purchase Orders',
-        icon: ShoppingCart,
-        roles: ['admin', 'purchasing'],
-        section: 'Produksi',
-      },
-      {
-        path: '/production-batches',
-        label: 'Production Batches',
-        icon: Hammer,
-        roles: ['admin', 'production'],
-        section: 'Produksi',
-      },
-    ],
-  },
-  {
-    title: 'Finance',
-    items: [
-      {
-        path: '/hpp',
-        label: 'HPP & Reports',
-        icon: FileText,
-        roles: ['admin', 'finance'],
-        section: 'Finance',
-      },
-    ],
-  },
-  {
-    // Modul tabel sesuai daftar kolom owner, 7 September 2026.
-    //
-    // Sengaja diletakkan di bagian sendiri: ini PRATINJAU tampilan yang belum
-    // terhubung ke database (tiap halaman memasang BannerPratinjau). Dicampur
-    // ke grup yang sudah ada akan membuatnya tampak seperti halaman jadi.
-    title: 'Modul Baru (Pratinjau)',
-    items: modulBaru,
-  },
-  {
-    // Papan kanbannya tetap di section sendiri di sini juga — bukan ikut ke
-    // "Modul Baru (Pratinjau)".
-    //
-    // Dua menu bernama "Production Fulfillment" (tabel dan papan) memang
-    // dibedakan oleh sectionnya; digabung ke satu section, keduanya jadi dua
-    // baris berlabel sama persis yang berdempetan, dan tidak ada lagi yang
-    // memberi tahu mana yang membuka tabel dan mana yang membuka papan.
-    title: 'Progress',
-    items: papanProgress,
-  },
-  {
-    title: 'Report',
-    items: menuReport,
-  },
-  ];
+  ...sectionModelBaru,
+];
 
 export function Shell({ children }: { children: ReactNode }) {
   const location = useLocation();

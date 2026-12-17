@@ -76,35 +76,49 @@ router.post('/warna', requireAuth, validateToken, async (req, res) => {
 // Urutan: products.id DESC (terbaru dulu).
 router.get('/products/register', requireAuth, async (req, res) => {
   try {
-    // Ambil semua produk + kolom baru
+    // Ambil semua produk + kolom baru. Urutan produk dipertahankan persis:
+    // id DESC (terbaru dulu).
     const products = (await db.query(
       'SELECT id, nama_produk, kategori, tipe_produksi, design_code, brand, harga_jual_default, created_at, updated_at FROM products ORDER BY id DESC'
     )).rows;
 
-    const result = [];
+    if (products.length === 0) {
+      return res.json({ ok: true, data: [] });
+    }
 
-    for (const p of products) {
-      // Varian per produk
-      const varian = (await db.query(
-        'SELECT id, warna, size, sku, stok, warna_kode, hpp_saat_ini FROM product_variants WHERE product_id = $1 ORDER BY id',
-        [p.id]
-      )).rows;
-
-      // Marketplace per produk
-      const marketplaces = (await db.query(
-        'SELECT platform, terdaftar, foto_bukti FROM product_marketplaces WHERE product_id = $1 ORDER BY platform',
-        [p.id]
-      )).rows;
-
-      const foto = (await db.query(
-        `SELECT file_path FROM product_photos
-          WHERE product_id = $1
-          ORDER BY is_primary DESC, id DESC
-          LIMIT 1`,
-        [p.id]
-      )).rows[0];
-
-      // BOM per produk — satu baris per (varian × bahan), apa adanya.
+    // Empat query batch untuk SEMUA produk, bukan empat query per produk.
+    // Versi N+1 lama membuat endpoint ini 4,6 detik untuk 4 produk (17 query
+    // sequential ke Supabase pooler), dan Report HPP yang memuatnya bersama
+    // tiga endpoint lain kena 502 di tunnel. Sekarang totalnya selalu lima
+    // query berapa pun jumlah produknya; pengelompokan per produk di JS.
+    // Urutan di dalam tiap produk sama seperti query per produk lama:
+    // varian id, marketplace platform, foto primary lalu id DESC, BOM
+    // tipe/jenis/nama material lalu variant id (pb.id hanya penentu seri
+    // yang sebelumnya tidak ditentukan Postgres).
+    const productIds = products.map((p) => p.id);
+    const [varianRows, marketplaceRows, fotoRows, bomRows] = await Promise.all([
+      db.query(
+        `SELECT id, product_id, warna, size, sku, stok, warna_kode, hpp_saat_ini
+           FROM product_variants
+          WHERE product_id = ANY($1::integer[])
+          ORDER BY product_id, id`,
+        [productIds]
+      ).then((r) => r.rows),
+      db.query(
+        `SELECT product_id, platform, terdaftar, foto_bukti
+           FROM product_marketplaces
+          WHERE product_id = ANY($1::integer[])
+          ORDER BY product_id, platform`,
+        [productIds]
+      ).then((r) => r.rows),
+      db.query(
+        `SELECT product_id, file_path
+           FROM product_photos
+          WHERE product_id = ANY($1::integer[])
+          ORDER BY product_id, is_primary DESC, id DESC`,
+        [productIds]
+      ).then((r) => r.rows),
+      // BOM — satu baris per (varian × bahan), apa adanya.
       //
       // Dikirim lewat endpoint yang sama, bukan endpoint kedua yang dipanggil
       // saat dialog dibuka: daftar produk sudah satu perjalanan, dan membuka
@@ -122,8 +136,8 @@ router.get('/products/register', requireAuth, async (req, res) => {
       // di sini akan membuat dua tempat tahu arti angka itu — kata "no need"
       // dipakai frontend untuk memutuskan draft/selesai, jadi frontend yang
       // menyimpannya.
-      const bom = (await db.query(
-        `SELECT pb.id, pb.variant_id, pb.raw_material_id, pb.qty_per_pcs,
+      db.query(
+        `SELECT pb.id, pv.product_id, pb.variant_id, pb.raw_material_id, pb.qty_per_pcs,
                 (COALESCE(pb.no_need, 0) = 1) AS no_need,
                 COALESCE(pb.jenis, rm.jenis) AS jenis,
                 rm.nama, rm.tipe, rm.satuan,
@@ -131,51 +145,66 @@ router.get('/products/register', requireAuth, async (req, res) => {
            FROM product_bom pb
            JOIN product_variants pv ON pv.id = pb.variant_id
            LEFT JOIN raw_materials rm ON rm.id = pb.raw_material_id
-          WHERE pv.product_id = $1
-          ORDER BY rm.tipe NULLS LAST, rm.jenis NULLS LAST, rm.nama NULLS LAST, pv.id`,
-        [p.id]
-      )).rows;
+          WHERE pv.product_id = ANY($1::integer[])
+          ORDER BY pv.product_id, rm.tipe NULLS LAST, rm.jenis NULLS LAST, rm.nama NULLS LAST, pv.id, pb.id`,
+        [productIds]
+      ).then((r) => r.rows),
+    ]);
 
-      result.push({
-        id: p.id,
-        nama: p.nama_produk,
-        kategori: p.kategori || '',
-        tipe_produksi: p.tipe_produksi,
-        design_code: p.design_code || '',
-        brand: p.brand || '',
-        harga: Number(p.harga_jual_default || 0),
-        created_at: p.created_at,
-        foto_path: foto?.file_path ?? null,
-        varian: varian.map(v => ({
-          id: v.id,
-          warna: v.warna,
-          warna_kode: v.warna_kode,
-          size: v.size,
-          sku: v.sku,
-          stok: Number(v.stok || 0),
-          hpp_saat_ini: Number(v.hpp_saat_ini || 0),
-        })),
-        marketplaces: marketplaces.map(m => ({
-          platform: m.platform,
-          terdaftar: Boolean(m.terdaftar),
-          foto_bukti: m.foto_bukti,
-        })),
-        bom: bom.map(b => ({
-          id: b.id,
-          variant_id: b.variant_id,
-          raw_material_id: b.raw_material_id,
-          qty_per_pcs: Number(b.qty_per_pcs || 0),
-          no_need: Boolean(b.no_need),
-          nama: b.nama,
-          tipe: b.tipe,
-          jenis: b.jenis,
-          satuan: b.satuan,
-          warna: b.warna,
-          warna_kode: b.warna_kode,
-          size: b.size,
-        })),
-      });
+    const kelompokkan = (rows) => {
+      const perProduk = new Map(productIds.map((id) => [id, []]));
+      for (const row of rows) perProduk.get(row.product_id)?.push(row);
+      return perProduk;
+    };
+    const varianPerProduk = kelompokkan(varianRows);
+    const marketplacePerProduk = kelompokkan(marketplaceRows);
+    const bomPerProduk = kelompokkan(bomRows);
+    // Foto pertama per produk adalah yang menang (primary, lalu terbaru) —
+    // sama dengan LIMIT 1 pada query lama.
+    const fotoPerProduk = new Map();
+    for (const foto of fotoRows) {
+      if (!fotoPerProduk.has(foto.product_id)) fotoPerProduk.set(foto.product_id, foto.file_path);
     }
+
+    const result = products.map((p) => ({
+      id: p.id,
+      nama: p.nama_produk,
+      kategori: p.kategori || '',
+      tipe_produksi: p.tipe_produksi,
+      design_code: p.design_code || '',
+      brand: p.brand || '',
+      harga: Number(p.harga_jual_default || 0),
+      created_at: p.created_at,
+      foto_path: fotoPerProduk.get(p.id) ?? null,
+      varian: (varianPerProduk.get(p.id) ?? []).map(v => ({
+        id: v.id,
+        warna: v.warna,
+        warna_kode: v.warna_kode,
+        size: v.size,
+        sku: v.sku,
+        stok: Number(v.stok || 0),
+        hpp_saat_ini: Number(v.hpp_saat_ini || 0),
+      })),
+      marketplaces: (marketplacePerProduk.get(p.id) ?? []).map(m => ({
+        platform: m.platform,
+        terdaftar: Boolean(m.terdaftar),
+        foto_bukti: m.foto_bukti,
+      })),
+      bom: (bomPerProduk.get(p.id) ?? []).map(b => ({
+        id: b.id,
+        variant_id: b.variant_id,
+        raw_material_id: b.raw_material_id,
+        qty_per_pcs: Number(b.qty_per_pcs || 0),
+        no_need: Boolean(b.no_need),
+        nama: b.nama,
+        tipe: b.tipe,
+        jenis: b.jenis,
+        satuan: b.satuan,
+        warna: b.warna,
+        warna_kode: b.warna_kode,
+        size: b.size,
+      })),
+    }));
 
     res.json({ ok: true, data: result });
   } catch (error) {

@@ -14,9 +14,13 @@ import { AKHIRAN_WORKCODE, MARGIN_HARGA_JUAL, totalPcs } from './data-kanban';
 //     tidak berlaku untuk kartu di luar halaman HPP & Price.
 //
 //
-// HPP Produksi — bahan dari kartu, dibagi barang jadi
-//     totalBiaya  = Σ (totalUsage × hargaFIFO)
+// HPP Produksi — bahan dari kartu/Register, dibagi barang jadi
+//     totalBiaya  = Σ (totalUsage × hargaFIFO live)
 //     hppProduksi = totalBiaya ÷ jumlahPcsJadi
+// Harga FIFO TIDAK lagi hidup di berkas ini: tidak ada peta harga contoh.
+// Harga datang dari mapper Master Data (lapisan material_batches) lewat
+// opsi `hargaPerMaterial`/`hasilLive`; tanpa harga live, HPP kosong dengan
+// alasan spesifik — kain generik tidak pernah dihargai dari tebakan.
 //
 // HPP White Label — beli dan kirim dari satu shipment, dibagi pcs shipment
 //     biayaBeli    = actualIdrPaidProduct ÷ totalPcs
@@ -75,45 +79,16 @@ export const KATEGORI_CMT = 'cmt_cost';
 
 // ===== Harga FIFO bahan =====
 //
-// Kartu di `data-kanban.ts` menyimpan kebutuhan (`perPcs`) tapi TIDAK menyimpan
-// harga — dan tidak akan, karena harga FIFO berubah setiap kali ada pembelian
-// baru. Jadi harga hidup di sini, satu tempat, dan setiap baris yang butuh
-// harga mengambil dari peta ini.
-//
-// Angkanya adalah data contoh untuk presentasi, supaya HPP punya angka yang
-// masuk akal dan bisa dibandingkan antar kartu. Ganti di sini kalau sudah ada
-// harga asli dari tabel Material.
+// Dulu berkas ini memuat HARGA_FIFO contoh. Itu dihapus: angka contoh yang
+// tampil sebagai HPP live lebih berbahaya daripada HPP kosong. Harga live
+// disuplai pemanggil dari mapper Master Data; ekspor kosong di bawah hanya
+// menjaga impor lama tidak pecah dan TIDAK boleh diisi lagi.
 
-/** Key: nama material persis seperti tertulis di `detail.aksesori` / `detail.kain`. */
-export const HARGA_FIFO: Record<string, number> = {
-  // Kain — satuan per meter.
-  'Kain Chiffon': 42000,
-  'Kain Cotton Combed': 48000,
-  'Kain Crepe': 52000,
-  'Kain Drill': 55000,
-  'Kain Georgette': 58000,
-  'Kain Linen': 62000,
-  'Kain Pleats': 56000,
-  'Kain Polyester': 38000,
-  'Kain Poplin': 45000,
-  'Kain Rajut': 50000,
-  'Kain Rayon': 44000,
-  'Kain Satin': 64000,
-  'Kain Sifon': 60000,
-  'Kain Silk': 125000,
-  'Kain Twill': 55000,
-  'Kain Velvet': 98000,
-  'Kain Voile': 40000,
-  // Aksesori.
-  'Karet Pinggang': 18000,
-  'Label Brand': 2500,
-  // Ongkos jahit — satuan per pcs. Baris ini ditambahkan ke setiap kartu
-  // Production yang punya `ongkosJahit`; lihat `DetailKartu.ongkosJahit`.
-  'Ongkos Jahit Konveksi': 15000,
-};
+/** @deprecated Selalu kosong — harga FIFO live datang dari mapper Master Data. */
+export const HARGA_FIFO: Record<string, number> = {};
 
-/** Harga label per ukuran: label brand sudah masuk `HARGA_FIFO`, label size tidak. */
-export const HARGA_LABEL_SIZE = 1500;
+/** @deprecated Label size tidak lagi dihargai dari konstanta contoh. */
+export const HARGA_LABEL_SIZE: number | null = null;
 
 // ===== Bentuk hasil hitung =====
 
@@ -146,6 +121,8 @@ export interface HasilHppProduksi {
   baris: BarisBiaya[];
   /** Material tanpa harga FIFO — HPP meremehkannya, dan itu harus kelihatan. */
   tanpaHarga: string[];
+  /** Alasan spesifik HPP null; [] bila terhitung. */
+  alasan: string[];
 }
 
 export interface HasilHppWhiteLabel {
@@ -167,7 +144,9 @@ export interface HasilHppWhiteLabel {
  */
 export function barisBiayaKartu(
   kartu: KartuPdff,
-  ongkosJahit: { perPcs: number } | undefined
+  ongkosJahit: { perPcs: number } | undefined,
+  /** Harga FIFO live per nama material; tanpa ini bahan tidak berharga. */
+  hargaPerMaterial: Record<string, number | null> = {}
 ): BarisBiaya[] {
   const { warna, aksesori, kain, labelTersedia } = kartu.detail;
   const semuaPcs = totalPcs(kartu);
@@ -181,19 +160,17 @@ export function barisBiayaKartu(
     satuan: string,
     qty: number,
     // Override harga. Hanya untuk ongkos jahit, yang harganya datang dari
-    // parameter dan bukan dari `HARGA_FIFO`. `undefined` berarti "tidak ada
+    // parameter dan bukan dari peta harga. `undefined` berarti "tidak ada
     // override"; `null` berarti override yang sengaja dikosongkan. Dua keadaan
     // itu dibedakan, jadi keduanya harus dinyatakan eksplisit di tipe.
     hargaOpsi?: number | null
   ) => {
     const totalUsage = presisiFix(perPcs * qty);
-    // Label per ukuran diambil dari peta terpisah: namanya berbeda tiap ukuran,
-    // jadi tidak bisa jadi satu entri di `HARGA_FIFO`.
-    const harga =
-      hargaOpsi !== undefined
-        ? hargaOpsi
-        : (HARGA_FIFO[material] ??
-          (material.startsWith('Label Size ') ? HARGA_LABEL_SIZE : null));
+    const hargaMentah =
+      hargaOpsi !== undefined ? hargaOpsi : (hargaPerMaterial[material] ?? null);
+    // Harga 0/kosong dari lapisan FIFO berarti harga belum tercatat, bukan
+    // bahan gratis. Ongkos jahit 0 juga ditolak gerbang CMT di bawah.
+    const harga = hargaMentah !== null && hargaMentah > 0 ? hargaMentah : null;
     baris.push({
       material,
       varian,
@@ -262,32 +239,50 @@ export function barisBiayaKartu(
  */
 export function hppProduksi(
   kartu: KartuPdff,
-  ongkosJahit: { perPcs: number } | undefined
+  ongkosJahit: { perPcs: number } | undefined,
+  opsi: {
+    hargaPerMaterial?: Record<string, number | null>;
+    /** Alasan dari mapper live (Register/BOM/FIFO) yang ikut menahan HPP. */
+    alasanTambahan?: string[];
+  } = {}
 ): HasilHppProduksi {
-  const baris = barisBiayaKartu(kartu, ongkosJahit);
+  const baris = barisBiayaKartu(kartu, ongkosJahit, opsi.hargaPerMaterial ?? {});
   const jumlahPcsJadi = totalPcs(kartu);
   const tanpaHarga = baris
     .filter((b) => b.harga === null)
     .map((b) => `${b.material} (${b.varian})`);
-  const tanpaOngkosJahit = !baris.some((b) => b.kategori === KATEGORI_CMT);
+  const cmt = ongkosJahit?.perPcs;
+  const tanpaOngkosJahit = cmt === undefined || cmt === null || cmt <= 0;
 
-  // Jumlahkan baris yang biayanya benar-benar ada. Baris tanpa harga tidak
-  // ikut — dan namanya dikembalikan supaya tidak hilang diam-diam.
-  const totalBiaya = presisiFix(
-    baris.reduce((s, b) => s + (b.biaya ?? 0), 0)
-  );
+  const alasan: string[] = [...(opsi.alasanTambahan ?? [])];
+  if (jumlahPcsJadi <= 0) alasan.push('Pcs kartu kosong (0) — HPP tidak bisa dibagi.');
+  if (tanpaOngkosJahit) {
+    alasan.push('Ongkos jahit (CMT) belum diisi — kartu macet di HPP & Price.');
+  }
+  for (const b of baris) {
+    if (b.harga === null && b.kategori !== KATEGORI_CMT) {
+      alasan.push(
+        `Material "${b.material}" (${b.varian}) belum terhubung ke master/FIFO — harga FIFO belum ada.`
+      );
+    }
+  }
+  const alasanUnik = [...new Set(alasan)];
+
+  const totalBiaya = presisiFix(baris.reduce((s, b) => s + (b.biaya ?? 0), 0));
 
   return {
     totalBiaya,
     jumlahPcsJadi,
-    // Tanpa ongkos jahit, HPP TIDAK dihitung. Bukan 0 — 0 akan terbaca sebagai
-    // "produk ini gratis", dan kartu pun akan lolos ke Upload dengan angka itu.
-    // Owner: "tidak mungkin hpp produksi tidak punya ongkos jahit, pasti punya.
-    // Kalau masih kosong biarin stuck di hpp."
-    hpp: tanpaOngkosJahit ? null : presisiFix(totalBiaya / jumlahPcsJadi),
+    // HPP hanya bila tidak ada satu pun alasan: tanpa CMT kartu macet, dan
+    // bahan tanpa harga live tidak boleh dihitung setengah jadi.
+    hpp:
+      alasanUnik.length === 0 && jumlahPcsJadi > 0
+        ? presisiFix(totalBiaya / jumlahPcsJadi)
+        : null,
     tanpaOngkosJahit,
     baris,
     tanpaHarga,
+    alasan: alasanUnik,
   };
 }
 
@@ -323,6 +318,57 @@ export function hppWhiteLabel(baris: BarisBiayaWhiteLabel): HasilHppWhiteLabel {
   const biayaBeli = presisiFix(baris.actualIdrPaidProduct / baris.totalPcs);
   const biayaKirim = presisiFix(baris.actualIdrPaidLogistic / baris.totalPcs);
   return { biayaBeli, biayaKirim, hpp: presisiFix(biayaBeli + biayaKirim) };
+}
+
+export interface HasilHppWhiteLabelLive {
+  hpp: number | null;
+  biayaBeli: number | null;
+  biayaKirim: number | null;
+  totalPaymentProduct: number | null;
+  totalPaymentLogistic: number | null;
+  pcs: number;
+  alasan: string[];
+}
+
+/**
+ * HPP White Label LIVE dari kartu sendiri: totalPaymentProduct +
+ * totalPaymentLogistic tahap akhir, dibagi pcs kartu. Bukan baris shipment
+ * contoh dan bukan pencocokan nama produk. Nilai 0 yang memang diisi tetap
+ * dihitung; yang menahan hanya yang belum diisi (undefined) atau pcs kosong.
+ */
+export function hppWhiteLabelKartu(kartu: KartuPdff): HasilHppWhiteLabelLive {
+  const pcs = totalPcs(kartu);
+  const product = kartu.tahapAkhir?.totalPaymentProduct;
+  const logistic = kartu.tahapAkhir?.totalPaymentLogistic;
+  const alasan: string[] = [];
+  if (pcs <= 0) alasan.push('Pcs kartu kosong (0) — HPP White Label tidak bisa dibagi.');
+  if (product === undefined || product === null)
+    alasan.push('Total payment product belum diisi di Invoice Product.');
+  if (logistic === undefined || logistic === null)
+    alasan.push('Total payment logistic belum diisi di Invoice Logistic.');
+  if (alasan.length > 0) {
+    return {
+      hpp: null,
+      biayaBeli: null,
+      biayaKirim: null,
+      totalPaymentProduct: product ?? null,
+      totalPaymentLogistic: logistic ?? null,
+      pcs,
+      alasan,
+    };
+  }
+  const hasil = hppWhiteLabel({
+    actualIdrPaidProduct: product as number,
+    actualIdrPaidLogistic: logistic as number,
+    totalPcs: pcs,
+  });
+  return {
+    ...hasil,
+    totalPaymentProduct: product as number,
+    totalPaymentLogistic: logistic as number,
+    pcs,
+    alasan: [],
+  };
 }
 
 // ===== Memasangkan kartu White Label ke baris shipment =====
@@ -368,9 +414,108 @@ export function barisShipmentUntuk(
 
 // ===== Harga jual =====
 
-/** Harga jual = HPP × margin global. Terhitung, bukan input. */
-export function hargaJual(hpp: number): number {
-  return presisiFix(hpp * MARGIN_HARGA_JUAL);
+// ===== Pricing Harga Jual Final (komponen persentase fleksibel) =====
+
+export type { KomponenPricingPersen };
+export type KunciKomponenPricing = keyof KomponenPricingPersen;
+
+export interface DefinisiKomponenPricing {
+  id: KunciKomponenPricing;
+  label: string;
+}
+
+export const DAFTAR_KOMPONEN_PRICING: readonly DefinisiKomponenPricing[] = [
+  { id: 'operasional', label: 'Biaya Operasional' },
+  { id: 'manpower', label: 'Manpower' },
+  { id: 'marketing', label: 'Marketing' },
+  { id: 'creative', label: 'Creative' },
+  { id: 'marketplaceFee', label: 'Marketplace Fee' },
+] as const;
+
+export const DEFAULT_PRICING_PERSEN: KomponenPricingPersen = {
+  operasional: 15,
+  manpower: 10,
+  marketing: 15,
+  creative: 10,
+  marketplaceFee: 15,
+};
+
+export interface BarisPricingHargaJual {
+  id: KunciKomponenPricing;
+  label: string;
+  persen: number;
+  /** `hpp × (persen / 100)`, atau `null` bila HPP belum tersedia. */
+  nominal: number | null;
+}
+
+export interface HasilPricingHargaJual {
+  hpp: number | null;
+  persen: KomponenPricingPersen;
+  baris: BarisPricingHargaJual[];
+  totalPersen: number;
+  /** Jumlah nominal seluruh komponen, atau `null` bila HPP belum tersedia. */
+  totalKomponen: number | null;
+  /** `hpp + totalKomponen`, atau `null` bila HPP belum tersedia. */
+  hargaJualFinal: number | null;
+}
+
+export function normalisasiPricingPersen(
+  nilai?: Partial<KomponenPricingPersen>
+): KomponenPricingPersen {
+  const bersih = (v: number | undefined, bawaan: number) =>
+    typeof v === 'number' && Number.isFinite(v) && v >= 0 ? presisiFix(v) : bawaan;
+  return {
+    operasional: bersih(nilai?.operasional, DEFAULT_PRICING_PERSEN.operasional),
+    manpower: bersih(nilai?.manpower, DEFAULT_PRICING_PERSEN.manpower),
+    marketing: bersih(nilai?.marketing, DEFAULT_PRICING_PERSEN.marketing),
+    creative: bersih(nilai?.creative, DEFAULT_PRICING_PERSEN.creative),
+    marketplaceFee: bersih(nilai?.marketplaceFee, DEFAULT_PRICING_PERSEN.marketplaceFee),
+  };
+}
+
+export function hitungPricingHargaJual(
+  hpp: number | null,
+  nilai?: Partial<KomponenPricingPersen>
+): HasilPricingHargaJual {
+  const persen = normalisasiPricingPersen(nilai);
+  const baris: BarisPricingHargaJual[] = DAFTAR_KOMPONEN_PRICING.map((k) => {
+    const p = persen[k.id];
+    return {
+      id: k.id,
+      label: k.label,
+      persen: p,
+      nominal: hpp === null ? null : presisiFix((hpp * p) / 100),
+    };
+  });
+  const totalPersen = presisiFix(baris.reduce((s, b) => s + b.persen, 0));
+  if (hpp === null) {
+    return {
+      hpp: null,
+      persen,
+      baris,
+      totalPersen,
+      totalKomponen: null,
+      hargaJualFinal: null,
+    };
+  }
+  const totalKomponen = presisiFix(baris.reduce((s, b) => s + (b.nominal ?? 0), 0));
+  const hargaJualFinal = presisiFix(hpp + totalKomponen);
+  return {
+    hpp,
+    persen,
+    baris,
+    totalPersen,
+    totalKomponen,
+    hargaJualFinal,
+  };
+}
+
+/** Harga jual final = HPP + komponen pricing persentase kartu. Terhitung, bukan input bebas. */
+export function hargaJual(
+  hpp: number,
+  pricing?: Partial<KomponenPricingPersen>,
+): number {
+  return hitungPricingHargaJual(hpp, pricing).hargaJualFinal ?? presisiFix(hpp);
 }
 
 // ===== Pricing Harga Jual Final (komponen persentase fleksibel) =====
@@ -502,6 +647,139 @@ export function cekSumberWorkcode(kartu: KartuPdff, sumber: SumberPapan): Pengec
   };
 }
 
+// ===== Hasil mapper live bersama (badge + popup + seksi) =====
+
+/** Satu baris rincian dari mapper Master Data (`kartuHpp[].detail.baris`). */
+export interface BarisDetailHppLive {
+  komponen: string;
+  keterangan: string;
+  kebutuhan: number | null;
+  satuan: string;
+  harga: number | null;
+  biaya: number | null;
+}
+
+/**
+ * Bentuk minimal satu `kartuHpp` mapper yang dibutuhkan gerbang. Ditulis
+ * struktural di sini supaya `hpp.ts` tidak mengimpor `masterData.ts`
+ * (mapper mengimpor konstanta papan, bukan berkas ini).
+ */
+export interface BarisMapperHppLive {
+  id: string;
+  hpp: number | null;
+  hppAlasan: string[];
+  pcs: number;
+  detail: {
+    baris: BarisDetailHppLive[];
+    totalBiaya: number | null;
+    pcs: number;
+  } | null;
+}
+
+/**
+ * Keadaan hasil HPP live satu papan, diteruskan Papan ke Kartu/Popup/Seksi.
+ * `memuat`/`error` BUKAN boleh lanjut: gerbang jujur menahan kartu sampai
+ * Register/FIFO benar-benar terbaca.
+ */
+export interface KeadaanHppLive {
+  status: 'memuat' | 'error' | 'siap' | 'tidak-aktif';
+  perKartu: ReadonlyMap<string, BarisMapperHppLive>;
+  error?: string | null;
+  refresh?: () => void;
+}
+
+export interface HasilHppLiveKartu {
+  hpp: number | null;
+  alasan: string[];
+  baris: BarisDetailHppLive[];
+  totalBiaya: number | null;
+  pcs: number;
+}
+
+/**
+ * Hasil HPP satu kartu dari mapper live, disesuaikan ongkos jahit yang
+ * sedang diedit di popup: CMT dari kartu menggantikan baris CMT mapper,
+ * alasan Register/BOM/FIFO/satuan mapper tetap apa adanya. Ini SATU
+ * perhitungan yang dipakai badge papan, tombol Lanjut popup, dan seksi
+ * HPP & Price — tiga permukaan tidak boleh berbeda pendapat.
+ *
+ * Kartu yang belum ada di hasil mapper (baru dibuat/belum tersimpan)
+ * jatuh ke alasan snapshot kartu + penanda belum ditemukan di database,
+ * tanpa harga karangan.
+ */
+export function hasilHppLiveUntukKartu(
+  kartu: KartuPdff,
+  barisLive: BarisMapperHppLive | undefined,
+): HasilHppLiveKartu {
+  const ongkosJahit = kartu.detail.ongkosJahit;
+  if (!barisLive) {
+    const snapshot = hppProduksi(kartu, ongkosJahit);
+    return {
+      hpp: null,
+      alasan: [
+        ...new Set([
+          'Kartu ini belum ditemukan di database Production — Register/FIFO belum bisa dicocokkan.',
+          ...snapshot.alasan,
+        ]),
+      ],
+      baris: snapshot.baris
+        .filter((b) => b.kategori !== KATEGORI_CMT)
+        .map((b) => ({
+          komponen: b.material,
+          keterangan: `${b.varian} · ${b.berlaku}`,
+          kebutuhan: b.totalUsage,
+          satuan: b.satuan,
+          harga: b.harga,
+          biaya: b.biaya,
+        })),
+      totalBiaya: null,
+      pcs: snapshot.jumlahPcsJadi,
+    };
+  }
+
+  const pcs = barisLive.pcs > 0 ? barisLive.pcs : (barisLive.detail?.pcs ?? totalPcs(kartu));
+  const cmt = ongkosJahit?.perPcs;
+  const alasan = barisLive.hppAlasan.filter((a) => !a.startsWith('Ongkos jahit'));
+  if (pcs <= 0 && !alasan.some((a) => a.includes('Pcs kartu kosong'))) {
+    alasan.push('Pcs kartu kosong (0) — HPP tidak bisa dibagi.');
+  }
+  if (cmt === undefined || cmt === null || cmt <= 0) {
+    alasan.push('Ongkos jahit (CMT) belum diisi — kartu macet di HPP & Price.');
+  }
+  const baris = (barisLive.detail?.baris ?? []).filter((b) => b.komponen !== 'Ongkos Jahit');
+  if (!barisLive.detail) {
+    const hpp = alasan.length === 0 ? barisLive.hpp : null;
+    return {
+      hpp,
+      alasan: [...new Set(alasan)],
+      baris,
+      totalBiaya: hpp === null ? null : presisiFix(hpp * pcs),
+      pcs,
+    };
+  }
+  // Benang memang berbiaya null (tidak dihitung di HPP); komponen lain yang
+  // belum berharga harus sudah jadi alasan mapper — kalau tidak, tahan di
+  // sini daripada menjumlah sebagian.
+  const belumBerharga = baris.some(
+    (b) => b.biaya === null && !b.keterangan.includes('benang tidak dihitung'),
+  );
+  if (belumBerharga && alasan.length === 0) {
+    alasan.push('Rincian HPP live belum lengkap — ada komponen belum berharga.');
+  }
+  const totalBahan = baris.reduce((total, b) => total + (b.biaya ?? 0), 0);
+  const totalBiaya =
+    alasan.length === 0 && cmt !== undefined && cmt !== null && cmt > 0 && pcs > 0
+      ? presisiFix(totalBahan + cmt * pcs)
+      : null;
+  return {
+    hpp: totalBiaya !== null && pcs > 0 ? presisiFix(totalBiaya / pcs) : null,
+    alasan: [...new Set(alasan)],
+    baris,
+    totalBiaya,
+    pcs,
+  };
+}
+
 // ===== Gerbang HPP & Price =====
 
 export interface GerbangHpp {
@@ -509,6 +787,8 @@ export interface GerbangHpp {
   bolehLanjut: boolean;
   /** Alasan tidak boleh — ditampilkan di tombol yang dinonaktifkan. */
   alasan: string | null;
+  /** Alasan spesifik satu per satu; [] bila boleh lanjut. */
+  alasanList: string[];
   /** Peringatan workcode. Tidak menahan kartu; hanya memberi tahu. */
   peringatan: string | null;
   /** HPP kalau sudah boleh dihitung, `null` kalau belum. */
@@ -525,40 +805,118 @@ export interface GerbangHpp {
  * tempat dan hilang di tempat lain.
  *
  * Syaratnya:
- *   - Production: ongkos jahit harus ada. Tanpa itu kartu tertahan di HPP.
- *   - White Label: selalu boleh — HPP-nya bisa dihitung begitu ongkostir tersedia.
+ *   - Production: hasil mapper live (Register/BOM/FIFO/CMT/pcs) harus
+ *     terhitung. Pemanggil papan WAJIB meneruskan `keadaanLive` +
+ *     `hasilLive` dari `hasilHppLiveUntukKartu`; memuat/error menahan
+ *     kartu, bukan mengaku boleh lanjut. Jalur tanpa keadaan live hanya
+ *     untuk pemanggil unit lama yang memberi harga eksplisit.
+ *   - White Label: payment product + logistic tahap akhir kartu live
+ *     harus terisi (0 yang memang diisi tetap dihitung).
  */
 export function gerbangHpp(
   kartu: KartuPdff,
   sumber: SumberPapan,
   ongkosJahit: { perPcs: number } | undefined,
-  whiteLabel?: BarisBiayaWhiteLabel
+  /**
+   * @deprecated Baris shipment contoh tidak lagi dipakai untuk angka live.
+   * Parameter dipertahankan agar pemanggil lama (Popup/Kartu) tidak pecah;
+   * White Label selalu dihitung dari tahapAkhir kartu.
+   */
+  _whiteLabel?: BarisBiayaWhiteLabel,
+  opsi: {
+    /** Hasil mapper live (Register/FIFO) untuk Production, bila tersedia. */
+    hasilLive?: { hpp: number | null; alasan: string[] } | null;
+    /** Keadaan muat hasil live papan; memuat/error selalu menahan Production. */
+    keadaanLive?: KeadaanHppLive;
+    hargaPerMaterial?: Record<string, number | null>;
+  } = {}
 ): GerbangHpp {
   const { peringatan } = cekSumberWorkcode(kartu, sumber);
   if (sumber === 'whitelabel') {
-    if (!whiteLabel) {
+    const hasil = hppWhiteLabelKartu(kartu);
+    if (hasil.hpp === null) {
       return {
         bolehLanjut: false,
-        alasan: 'Belum ada data ongkos kirim dan pembelian untuk kartu ini.',
+        alasan: hasil.alasan.join(' '),
+        alasanList: hasil.alasan,
         peringatan,
         hpp: null,
         sellingPrice: null,
       };
     }
-    const { hpp } = hppWhiteLabel(whiteLabel);
-    return { bolehLanjut: true, alasan: null, peringatan, hpp, sellingPrice: hargaJual(hpp) };
+    return {
+      bolehLanjut: true,
+      alasan: null,
+      alasanList: [],
+      peringatan,
+      hpp: hasil.hpp,
+      sellingPrice: hargaJual(hasil.hpp, kartu.detail.pricingHargaJual),
+    };
   }
 
-  const hasil = hppProduksi(kartu, ongkosJahit);
-  if (hasil.tanpaOngkosJahit) {
+  if (opsi.keadaanLive && opsi.keadaanLive.status !== 'siap') {
+    const alasan =
+      opsi.keadaanLive.status === 'memuat'
+        ? 'Register/FIFO sedang dimuat — HPP belum bisa dinilai, kartu belum boleh lanjut.'
+        : opsi.keadaanLive.status === 'error'
+          ? `Register/FIFO belum bisa dimuat${opsi.keadaanLive.error ? ` (${opsi.keadaanLive.error})` : ''} — HPP belum bisa dinilai, kartu belum boleh lanjut.`
+          : 'Hasil HPP live belum diteruskan papan — kartu belum boleh lanjut.';
     return {
       bolehLanjut: false,
-      alasan: 'Ongkos jahit belum diisi. HPP produksi belum bisa dihitung.',
+      alasan,
+      alasanList: [alasan],
       peringatan,
       hpp: null,
       sellingPrice: null,
     };
   }
-  const hpp = hasil.hpp as number;
-  return { bolehLanjut: true, alasan: null, peringatan, hpp, sellingPrice: hargaJual(hpp) };
+
+  if (opsi.hasilLive !== undefined) {
+    const { hpp, alasan } = opsi.hasilLive ?? {
+      hpp: null,
+      alasan: [
+        'Kartu ini belum ditemukan di database Production — Register/FIFO belum bisa dicocokkan.',
+      ],
+    };
+    if (hpp === null) {
+      return {
+        bolehLanjut: false,
+        alasan: alasan.join(' ') || 'HPP belum bisa dihitung.',
+        alasanList: alasan,
+        peringatan,
+        hpp: null,
+        sellingPrice: null,
+      };
+    }
+    return {
+      bolehLanjut: true,
+      alasan: null,
+      alasanList: [],
+      peringatan,
+      hpp,
+      sellingPrice: hargaJual(hpp, kartu.detail.pricingHargaJual),
+    };
+  }
+
+  const hasil = hppProduksi(kartu, ongkosJahit, {
+    hargaPerMaterial: opsi.hargaPerMaterial,
+  });
+  if (hasil.hpp === null) {
+    return {
+      bolehLanjut: false,
+      alasan: hasil.alasan.join(' '),
+      alasanList: hasil.alasan,
+      peringatan,
+      hpp: null,
+      sellingPrice: null,
+    };
+  }
+  return {
+    bolehLanjut: true,
+    alasan: null,
+    alasanList: [],
+    peringatan,
+    hpp: hasil.hpp,
+    sellingPrice: hargaJual(hasil.hpp, kartu.detail.pricingHargaJual),
+  };
 }

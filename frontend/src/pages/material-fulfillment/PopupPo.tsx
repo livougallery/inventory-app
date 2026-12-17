@@ -16,7 +16,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { ArrowUp, ChevronDown, ChevronUp, MessageSquare, Plus, Search, Trash2, Upload, X } from 'lucide-react';
+import { ArrowUp, ChevronDown, ChevronUp, FileText, MessageSquare, Plus, Search, Trash2, Upload, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import {
   inisialNama,
@@ -28,10 +28,12 @@ import {
 } from '@/lib/diskusi';
 import type { PesanDiskusi } from '../production-fulfillment/data-kanban';
 import { BadgeDatang } from './KartuPo';
-import type { BarisItem, KartuPo, RingkasanDatang, StagePapan } from './data-po';
+import type { BarisItem, KartuPo, MasterMaterial, RingkasanDatang, StagePapan } from './data-po';
+import type { VendorMaster } from '@/lib/liveSemuaApi';
 import {
   KATEGORI,
   bisaEdit,
+  bisaLanjutPo,
   bisaTandaiDatang,
   bisaUnggah,
   jenisUntuk,
@@ -42,6 +44,7 @@ import {
   subtotal,
 } from './data-po';
 import { rupiah } from '@/lib/format';
+import { DialogGambar } from '../production-fulfillment/PopupKartu';
 
 // ===== Popup kartu PO =====
 //
@@ -82,16 +85,44 @@ export interface AksiPo {
   tutup: () => void;
   /** Buka form PO baru. */
   buat: () => void;
-  /** Centang "sudah datang" pada satu baris item. */
-  tandaiDatang: (kartuId: string, kunci: string, sudah: boolean) => void;
-  /** Teruskan kartu ke stage berikutnya. */
-  lanjutStage: (kartu: KartuPo) => void;
-  /** Tutup kartu setelah semua material datang. */
-  selesaikan: (kartu: KartuPo) => void;
-  /** Simpan perubahan isian popup kembali ke kartu. */
-  simpan: (kartu: KartuPo) => void;
-  /** Tambah satu pesan ke diskusi kartu ini. */
-  kirimDiskusi: (kartu: KartuPo, isi: string) => void;
+  /**
+   * Tandai satu item sudah datang (POST arrive). Hanya untuk item yang
+   * sudah tersimpan dan nyambung master; item arrived tidak bisa di-uncheck.
+   */
+  tandaiDatang: (kartu: KartuPo, item: BarisItem) => Promise<boolean> | boolean | void;
+  /**
+   * Teruskan kartu ke stage berikutnya. Mengembalikan false bila simpan ke
+   * server gagal — popup tetap terbuka dan state tidak mengaku berpindah.
+   */
+  lanjutStage: (kartu: KartuPo) => Promise<boolean> | boolean | void;
+  /** Tutup kartu setelah semua material datang. False = gagal tersimpan. */
+  selesaikan: (kartu: KartuPo) => Promise<boolean> | boolean | void;
+  /** Simpan perubahan isian popup ke server. False = gagal, suntingan dipertahankan. */
+  simpan: (kartu: KartuPo) => Promise<boolean> | boolean | void;
+  /** Tambah satu pesan ke diskusi kartu ini (tersimpan ke server). */
+  kirimDiskusi: (kartu: KartuPo, isi: string) => Promise<boolean> | boolean | void;
+  /** Unggah/ganti foto satu item; balasan = item dari server, null = gagal. */
+  unggahFotoItem?: (kartu: KartuPo, item: BarisItem, berkas: File) => Promise<BarisItem | null>;
+  /** Hapus foto satu item; balasan = item dari server, null = gagal. */
+  hapusFotoItem?: (kartu: KartuPo, item: BarisItem) => Promise<BarisItem | null>;
+  /** Unggah/ganti dokumen PO; balasan = kartu dari server, null = gagal. */
+  unggahDokumen?: (
+    kartu: KartuPo,
+    jenis: 'fotoNota' | 'buktiBayar',
+    berkas: File
+  ) => Promise<KartuPo | null>;
+  /** Hapus dokumen PO; balasan = kartu dari server, null = gagal. */
+  hapusDokumen?: (kartu: KartuPo, jenis: 'fotoNota' | 'buktiBayar') => Promise<KartuPo | null>;
+  /**
+   * Buat master material dari nama bebas — HANYA lewat tombol eksplisit di
+   * barisnya, tidak pernah diam-diam saat menyimpan. Balasan = baris yang
+   * sudah nyambung master, null = gagal.
+   */
+  buatMaster?: (
+    item: BarisItem,
+    kategori: string,
+    jenis?: string
+  ) => Promise<BarisItem | null>;
 }
 
 // ===== Gabung perubahan =====
@@ -146,8 +177,11 @@ let nomorBaris = 9000;
 // `key`-nya mulai dari 9000, sedangkan `data-po.ts:335` mulai dari 0 — keduanya
 // modul-level di berkas berbeda dan tidak akan pernah menghasilkan kunci sama.
 export function barisKosong(overrides: Partial<BarisItem> = {}): BarisItem {
+  const key = nomorBaris++;
   return {
-    key: nomorBaris++,
+    key,
+    // Id item stabil dari klien — backend menolak item tanpa id.
+    id: `item-${Date.now().toString(36)}-${key}-${Math.random().toString(36).slice(2, 7)}`,
     materialId: null,
     kode: '',
     nama: '',
@@ -180,12 +214,15 @@ export function SaranMaterial({
   nama,
   kategori,
   terpakai,
+  master = [],
   onPilih,
 }: {
   nama: string;
   kategori: string;
   /** Id master yang sudah dipakai baris lain di PO ini. */
   terpakai: number[];
+  /** Master material dari /api/materials — bukan contoh. */
+  master?: MasterMaterial[];
   onPilih: (item: BarisItem) => void;
 }) {
   const dipakai = useMemo(() => new Set(terpakai), [terpakai]);
@@ -193,13 +230,13 @@ export function SaranMaterial({
   const saran = useMemo(() => {
     const ketik = nama.trim().toLowerCase();
     if (ketik.length < 3) return [];
-    return masterPerKategori(kategori)
+    return masterPerKategori(kategori, master)
       .filter((m) => !dipakai.has(m.id))
       .filter(
         (m) => m.nama.toLowerCase().includes(ketik) || ketik.includes(m.nama.toLowerCase())
       )
       .slice(0, 5);
-  }, [nama, kategori, dipakai]);
+  }, [nama, kategori, dipakai, master]);
 
   if (saran.length === 0) return null;
 
@@ -218,11 +255,12 @@ export function SaranMaterial({
             onPilih(
               barisKosong({
                 materialId: m.id,
+                materialVariantId: m.variants?.[0]?.id ?? null,
                 kode: m.kode_bahan,
                 nama: m.nama,
                 varian: m.varian_list[0] ?? '',
                 satuan: m.satuan,
-                foto: m.foto_path,
+                foto: m.foto_path || null,
               })
             );
           }}
@@ -263,34 +301,88 @@ export function SaranMaterial({
 function SelFoto({
   item,
   onPilihFoto,
+  onHapusFoto,
   bolehEdit,
 }: {
   item: BarisItem;
   onPilihFoto: (item: BarisItem) => void;
+  onHapusFoto?: (item: BarisItem) => void;
   bolehEdit: boolean;
 }) {
+  // Kegagalan gambar dicatat per URL: foto pengganti dengan URL baru
+  // dicoba lagi, tidak ikut dianggap PDF/gagal dari foto lama.
+  const [gagalUntuk, setGagalUntuk] = useState<string | null>(null);
+  const [gambarDibuka, setGambarDibuka] = useState(false);
+  // URL berkas server (/files/:id/content) tidak membawa ekstensi, jadi PDF
+  // dikenali dari gambar yang gagal dimuat, bukan dari nama URL.
+  const adalahPdf =
+    item.foto !== null && (gagalUntuk === item.foto || /\.pdf($|\?)/i.test(item.foto));
   if (item.foto) {
+    const foto = item.foto;
     return (
-      <a
-        href={item.foto}
-        target="_blank"
-        rel="noreferrer"
-        title={`Foto ${item.nama || 'material'}`}
-        className="inline-block"
-      >
-        <img
-          src={item.foto}
-          alt={`Foto ${item.nama || 'material'}`}
-          className="h-9 w-9 rounded border object-cover"
-          loading="lazy"
+      <span className="inline-flex items-center gap-1">
+        {adalahPdf ? (
+          // PDF dibuka di tab baru — bukan gambar, tidak bisa popup.
+          <a
+            href={foto}
+            target="_blank"
+            rel="noopener noreferrer"
+            title={`Foto ${item.nama || 'material'}`}
+            className="inline-block"
+          >
+            <span className="flex h-9 w-9 items-center justify-center rounded border bg-muted/40">
+              <FileText className="h-4 w-4 text-muted-foreground" />
+            </span>
+          </a>
+        ) : (
+          // Thumbnail gambar membuka popup in-app, bukan tab baru.
+          <button
+            type="button"
+            aria-label={`Lihat foto ${item.nama || 'material'}`}
+            title={`Foto ${item.nama || 'material'}`}
+            onClick={() => setGambarDibuka(true)}
+            className="inline-block cursor-pointer"
+          >
+            <img
+              src={foto}
+              alt={`Foto ${item.nama || 'material'}`}
+              className="h-9 w-9 rounded border object-cover"
+              loading="lazy"
+              onError={() => setGagalUntuk(foto)}
+            />
+          </button>
+        )}
+        <DialogGambar
+          gambar={gambarDibuka ? { nama: item.nama || 'Foto material', url: foto } : null}
+          keterangan="Foto material"
+          onTutup={() => setGambarDibuka(false)}
         />
-      </a>
+        {bolehEdit && (
+          <>
+            <button
+              type="button"
+              aria-label={`Ganti foto ${item.nama || 'material'}`}
+              title="Ganti foto"
+              onClick={() => onPilihFoto(item)}
+              className="flex h-6 w-6 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-muted"
+            >
+              <Upload className="h-3.5 w-3.5" />
+            </button>
+            {onHapusFoto && item.fotoFileId && (
+              <button
+                type="button"
+                aria-label={`Hapus foto ${item.nama || 'material'}`}
+                title="Hapus foto"
+                onClick={() => onHapusFoto(item)}
+                className="flex h-6 w-6 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-destructive"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </>
+        )}
+      </span>
     );
-  }
-
-  if (item.materialId !== null) {
-    // Sudah punya master, tapi master itu belum punya foto.
-    return <span className="text-muted-foreground">—</span>;
   }
 
   if (!bolehEdit) {
@@ -323,24 +415,50 @@ export function TabelItem({
   setItems,
   onstageDatang,
   onPilihFoto,
+  onHapusFoto,
   onDatang,
+  onBuatMaster,
+  masterMaterial = [],
   bolehEdit,
   bolehDatang,
+  bolehFoto = true,
 }: {
   kartu: KartuPo;
   items: BarisItem[];
   setItems: Dispatch<SetStateAction<BarisItem[]>>;
   onstageDatang: string[];
   onPilihFoto: (item: BarisItem) => void;
-  onDatang: (kunci: string, sudah: boolean) => void;
+  onHapusFoto?: (item: BarisItem) => void;
+  onDatang: (item: BarisItem) => void;
+  /** Buat master dari nama bebas (tombol eksplisit per baris). */
+  onBuatMaster?: (item: BarisItem) => Promise<unknown> | unknown;
+  /** Master material dari /api/materials untuk strip saran. */
+  masterMaterial?: MasterMaterial[];
   /** Input dan tombol hapus hidup; ketika mati semua kolom jadi teks. */
   bolehEdit: boolean;
   /** Kolom centang "Datang" tampil. */
   bolehDatang: boolean;
+  /** Foto item bisa diunggah (form PO baru: belum, kartu belum tersimpan). */
+  bolehFoto?: boolean;
 }) {
   function ubah(key: number, perubahan: Partial<BarisItem>) {
     setItems((lama) => lama.map((x) => (x.key === key ? { ...x, ...perubahan } : x)));
   }
+
+  // Baris yang buat-masternya sedang jalan: tombolnya mati selama POST
+  // belum selesai, jadi double-click tidak melahirkan master kembar.
+  const [buatMasterJalan, setBuatMasterJalan] = useState<ReadonlySet<number>>(new Set());
+  const buatMaster = (item: BarisItem) => {
+    if (!onBuatMaster || buatMasterJalan.has(item.key)) return;
+    setBuatMasterJalan((lama) => new Set(lama).add(item.key));
+    void Promise.resolve(onBuatMaster(item)).finally(() =>
+      setBuatMasterJalan((lama) => {
+        const baru = new Set(lama);
+        baru.delete(item.key);
+        return baru;
+      })
+    );
+  };
 
   const kunciDatang = new Set(onstageDatang);
 
@@ -384,16 +502,20 @@ export function TabelItem({
           </tr>
         </thead>
         <tbody>
-          {items.map((b) => (
+          {items.map((b) => {
+            // Item yang sudah datang TERKUNCI total (backend 409): qty,
+            // harga, material, foto, dan hapus baris semuanya mati.
+            const bolehEditBaris = bolehEdit && b.datang !== true;
+            return (
             <tr key={b.key} className="border-t">
               <td className="px-2 py-1.5">
-                <SelFoto item={b} onPilihFoto={onPilihFoto} bolehEdit={bolehEdit} />
+                <SelFoto item={b} onPilihFoto={onPilihFoto} onHapusFoto={onHapusFoto} bolehEdit={bolehEditBaris && bolehFoto} />
               </td>
               <td className="px-3 py-1.5">
                 {/* Kode terisi otomatis dari master. Untuk material yang belum
                     ada, kolom ini boleh diketik — kode itu yang akan menjadi
                     kode master baris tersebut. */}
-                {b.materialId !== null || !bolehEdit ? (
+                {b.materialId !== null || !bolehEditBaris ? (
                   <span className="text-sm tabular-nums text-muted-foreground">
                     {b.kode || '—'}
                   </span>
@@ -409,10 +531,10 @@ export function TabelItem({
               </td>
               <td className="px-3 py-1.5">
                 <div className="relative">
-                  {bolehEdit ? (
+                  {bolehEditBaris ? (
                     <Input
                       value={b.nama}
-                      onChange={(e) => ubah(b.key, { nama: e.target.value })}
+                      onChange={(e) => ubah(b.key, { nama: e.target.value, materialId: null, materialVariantId: null })}
                       placeholder="Kain Rayon"
                       aria-label={`Nama material baris ${b.key}`}
                       className="h-8"
@@ -420,7 +542,7 @@ export function TabelItem({
                   ) : (
                     <span className="text-sm">{b.nama || '—'}</span>
                   )}
-                  {b.materialId === null && bolehEdit && (
+                  {b.materialId === null && bolehEditBaris && (
                     <SaranMaterial
                       nama={b.nama}
                       kategori={kartu.kategori}
@@ -432,18 +554,47 @@ export function TabelItem({
                       // master, karena baris baru tidak punya id untuk
                       // dibandingkan.
                       terpakai={terpakai.filter((id) => id !== b.materialId)}
+                      master={masterMaterial}
                       onPilih={(terpilih) =>
-                        setItems((lama) => lama.map((x) => (x.key === b.key ? terpilih : x)))
+                        setItems((lama) =>
+                          lama.map((x) =>
+                            x.key === b.key
+                              ? { ...terpilih, key: x.key, id: x.id, qty: x.qty, harga: x.harga, foto: x.foto ?? terpilih.foto, fotoFileId: x.fotoFileId }
+                              : x
+                          )
+                        )
                       }
                     />
+                  )}
+                  {b.materialId === null && b.nama.trim() !== '' && bolehEditBaris && (
+                    <span className="mt-1 flex items-center gap-2 text-[11px] text-amber-700 dark:text-amber-400">
+                      Belum nyambung master — pilih saran di atas
+                      {onBuatMaster && (
+                        <button
+                          type="button"
+                          className="font-medium underline disabled:cursor-not-allowed disabled:opacity-50"
+                          disabled={buatMasterJalan.has(b.key)}
+                          onClick={() => buatMaster(b)}
+                        >
+                          {buatMasterJalan.has(b.key) ? 'Membuat master…' : 'Buat master baru'}
+                        </button>
+                      )}
+                    </span>
                   )}
                 </div>
               </td>
               <td className="px-3 py-1.5">
-                {bolehEdit ? (
+                {bolehEditBaris ? (
                   <Input
                     value={b.varian}
-                    onChange={(e) => ubah(b.key, { varian: e.target.value })}
+                    onChange={(e) => {
+                        const varian = e.target.value;
+                        const master = masterMaterial.find((m) => m.id === b.materialId);
+                        const cocok = master?.variants?.find(
+                          (v) => v.nama_varian.toLowerCase() === varian.trim().toLowerCase()
+                        );
+                        ubah(b.key, { varian, materialVariantId: cocok?.id ?? null });
+                      }}
                     aria-label={`Varian ${b.nama || 'material'}`}
                     className="h-8"
                   />
@@ -452,7 +603,7 @@ export function TabelItem({
                 )}
               </td>
               <td className="px-2 py-1.5">
-                {bolehEdit ? (
+                {bolehEditBaris ? (
                   <Input
                     value={b.satuan}
                     onChange={(e) => ubah(b.key, { satuan: e.target.value })}
@@ -464,7 +615,7 @@ export function TabelItem({
                 )}
               </td>
               <td className="px-2 py-1.5">
-                {bolehEdit ? (
+                {bolehEditBaris ? (
                   <Input
                     type="number"
                     min="0"
@@ -478,7 +629,7 @@ export function TabelItem({
                 )}
               </td>
               <td className="px-2 py-1.5">
-                {bolehEdit ? (
+                {bolehEditBaris ? (
                   <Input
                     type="number"
                     min="0"
@@ -497,14 +648,29 @@ export function TabelItem({
               {bolehDatang && (
                 <td className="px-2 py-1.5 text-center">
                   <Checkbox
-                    checked={kunciDatang.has(kunciItem(b))}
-                    onCheckedChange={(v) => onDatang(kunciItem(b), v === true)}
+                    checked={b.datang === true || kunciDatang.has(kunciItem(b))}
+                    onCheckedChange={(v) => {
+                      // Hanya bisa MENCENTANG: item arrived tidak bisa
+                      // di-uncheck (batch FIFO sudah masuk, backend 409).
+                      if (v === true && b.datang !== true) onDatang(b);
+                    }}
                     aria-label={`${b.nama || 'material'} sudah datang`}
-                    disabled={b.materialId === null && b.nama.trim() === ''}
+                    title={
+                      b.datang === true
+                        ? 'Sudah datang — terkunci'
+                        : b.materialId === null
+                          ? 'Pilih/buat master material dulu'
+                          : b.qty <= 0
+                            ? 'Qty wajib lebih dari 0'
+                            : !b.id
+                              ? 'PO belum tersimpan di server'
+                              : undefined
+                    }
+                    disabled={b.datang === true || b.materialId === null || b.qty <= 0 || !b.id}
                   />
                 </td>
               )}
-              {bolehEdit && (
+              {bolehEditBaris && (
                 <td className="px-2 py-1.5">
                   <Button
                     type="button"
@@ -518,7 +684,8 @@ export function TabelItem({
                 </td>
               )}
             </tr>
-          ))}
+            );
+          })}
 
           {items.length === 0 && (
             <tr className="border-t">
@@ -563,13 +730,9 @@ export function TabelItem({
 // ===== Slot foto =====
 
 /**
- * Satu-satunya tempat foto masuk ke server nanti — `Foto Invoice Material`.
- *
- * Pratinjau ini belum mengirim apa pun ke server: fotonya dibaca dari object
- * URL browser. Alasannya sama seperti keputusan Q7 tanggal 24 September —
- * mengunggah ke server tanpa tabel pemilik menghasilkan berkas yatim, dan
- * `db.js` menjalankan `bootstrapSchema()` saat boot sehingga setiap perubahan
- * skema adalah migrasi produksi otomatis.
+ * Slot dokumen PO (foto nota / bukti bayar). Berkasnya persisten lewat
+ * /api/live-semua/files (owner_type=po) — bukan object URL sesi browser.
+ * Thumbnail untuk gambar, ikon + tautan tab baru untuk PDF.
  */
 function SlotFoto({
   judul,
@@ -577,6 +740,7 @@ function SlotFoto({
   bisaUnggah,
   keterangan,
   onPilih,
+  onHapus,
 }: {
   judul: string;
   foto: string | null;
@@ -584,18 +748,48 @@ function SlotFoto({
   bisaUnggah: boolean;
   keterangan: string;
   onPilih?: (berkas: File) => void;
+  onHapus?: () => void;
 }) {
+  // Kegagalan gambar dicatat per URL: dokumen pengganti dengan URL baru
+  // dicoba lagi, tidak ikut dianggap PDF/gagal dari dokumen lama.
+  const [gagalUntuk, setGagalUntuk] = useState<string | null>(null);
+  const [gambarDibuka, setGambarDibuka] = useState(false);
+  const adalahPdf = foto !== null && (gagalUntuk === foto || /\.pdf($|\?)/i.test(foto));
   return (
     <div className="space-y-1.5">
       <p className="text-xs font-medium">{judul}</p>
       {foto ? (
-        <a href={foto} target="_blank" rel="noreferrer" className="inline-block">
-          <img
-            src={foto}
-            alt={judul}
-            className="h-28 w-40 rounded border object-cover"
-          />
-        </a>
+        adalahPdf ? (
+          // PDF dibuka di tab baru — bukan gambar, tidak bisa popup.
+          <a href={foto} target="_blank" rel="noopener noreferrer" className="inline-block">
+            <span className="flex h-28 w-40 flex-col items-center justify-center gap-1 rounded border bg-muted/30">
+              <FileText className="h-6 w-6 text-muted-foreground" />
+              <span className="text-[11px] text-muted-foreground">Buka PDF</span>
+            </span>
+          </a>
+        ) : (
+          // Thumbnail gambar membuka popup in-app, bukan tab baru.
+          <>
+            <button
+              type="button"
+              aria-label={`Lihat ${judul}`}
+              onClick={() => setGambarDibuka(true)}
+              className="inline-block cursor-pointer"
+            >
+              <img
+                src={foto}
+                alt={judul}
+                className="h-28 w-40 rounded border object-cover"
+                onError={() => setGagalUntuk(foto)}
+              />
+            </button>
+            <DialogGambar
+              gambar={gambarDibuka ? { nama: judul, url: foto } : null}
+              keterangan={judul}
+              onTutup={() => setGambarDibuka(false)}
+            />
+          </>
+        )
       ) : (
         <div className="flex h-28 w-40 flex-col items-center justify-center gap-1 rounded border border-dashed bg-muted/30 px-3 text-center">
           <p className="text-[11px] text-muted-foreground">{keterangan}</p>
@@ -603,7 +797,7 @@ function SlotFoto({
       )}
 
       {bisaUnggah && (
-        <>
+        <div className="flex gap-2">
           <Button
             variant="outline"
             size="sm"
@@ -616,7 +810,7 @@ function SlotFoto({
           <input
             id={`unggah-${judul.replace(/\s+/g, '-').toLowerCase()}`}
             type="file"
-            accept="image/jpeg,image/png,image/webp"
+            accept="image/jpeg,image/png,image/webp,application/pdf"
             className="hidden"
             onChange={(e) => {
               const berkas = e.target.files?.[0];
@@ -624,7 +818,12 @@ function SlotFoto({
               if (berkas) onPilih?.(berkas);
             }}
           />
-        </>
+          {foto && onHapus && (
+            <Button type="button" variant="ghost" size="sm" onClick={onHapus}>
+              <Trash2 /> Hapus
+            </Button>
+          )}
+        </div>
       )}
     </div>
   );
@@ -649,6 +848,9 @@ export function IsiPopup({
   aksi,
   chatOpen,
   onToggleChat,
+  masterMaterial = [],
+  vendorList = [],
+  galat = null,
 }: {
   kartu: KartuPo;
   stage: StagePapan | undefined;
@@ -658,9 +860,16 @@ export function IsiPopup({
   /** Panel Discussion kanan tampil — dikendalikan tombol Discussion di kanan judul "Item Material" di panel tengah. */
   chatOpen?: boolean;
   onToggleChat?: () => void;
+  /** Master material dari /api/materials. */
+  masterMaterial?: MasterMaterial[];
+  /** Master vendor dari /api/vendors. */
+  vendorList?: VendorMaster[];
+  /** Error simpan/unggah terakhir dari halaman — ditampilkan apa adanya. */
+  galat?: string | null;
 }) {
   const [sunting, setSunting] = useState<KartuPo | null>(null);
   const [workcodeBaru, setWorkcodeBaru] = useState('');
+  const [sibuk, setSibuk] = useState(false);
 
   // Isian popup tidak pernah ditulis ke kartu sampai tombol Simpan ditekan.
   // Tanpa ini, mengetik di kolom harga akan mengubah kartu di papan seketika,
@@ -672,8 +881,12 @@ export function IsiPopup({
     setSunting({ ...form, items: typeof updater === 'function' ? updater(items) : updater });
 
   const ringkas: RingkasanDatang = ringkasDatang(form.id, items, onstageDatang);
-  const bisaSelesaikan = stage?.id === 'diterima' && ringkas.lengkap;
-  const bisaLanjut = stage?.id !== 'selesai' && items.length > 0;
+  // Gerbang hanya item VALID (bermaterial, qty > 0): baris kosong hasil
+  // "Tambah Material" tidak membuka Lanjut, dan baris terisi yang belum
+  // nyambung master/qty 0 menahannya sampai dilengkapi atau dihapus.
+  const itemValid = bisaLanjutPo(items);
+  const bisaSelesaikan = stage?.id === 'diterima' && ringkas.lengkap && itemValid;
+  const bisaLanjut = stage?.id !== 'selesai' && itemValid;
 
   // Tiga hak isi per tahap, semuanya dari `data-po.ts` (lihat catatan di atas
   // interface `AksiPo`). Dihitung SEKALI di sini lalu diteruskan ke bawah —
@@ -716,8 +929,9 @@ export function IsiPopup({
           : undefined;
   const bolehLanjutDiskusi = stage?.id === 'diterima' ? bisaSelesaikan : bisaLanjut;
   const lanjutDiskusi = () => {
-    if (stage?.id === 'diterima') aksi.selesaikan(kartuSimpan);
-    else aksi.lanjutStage(kartuSimpan);
+    void jalankan(() =>
+      stage?.id === 'diterima' ? aksi.selesaikan(kartuSimpan) : aksi.lanjutStage(kartuSimpan)
+    );
   };
 
   // Arrow, bukan `function` — fungsi yang di-hoist dibaca TypeScript memakai
@@ -725,6 +939,63 @@ export function IsiPopup({
   // di atas, jadi `form`-nya kembali jadi bisa `null` di dalamnya.
   const ubahInfo = (perubahan: Partial<KartuPo>) => {
     setSunting(gabungField(form, perubahan));
+  };
+
+  // Aksi yang menulis ke server: suntingan lokal HANYA dibuang setelah
+  // server mengiyakan. Gagal = popup tetap dengan isian yang sama + error
+  // dari halaman, bukan mengaku tersimpan.
+  const jalankan = async (fn: () => Promise<boolean> | boolean | void) => {
+    if (sibuk) return;
+    setSibuk(true);
+    try {
+      const hasil = await fn();
+      if (hasil !== false) setSunting(null);
+    } finally {
+      setSibuk(false);
+    }
+  };
+
+  const pilihBerkas = (terima: string, onPilih: (berkas: File) => void) => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = terima;
+    input.onchange = () => {
+      const berkas = input.files?.[0];
+      if (berkas) onPilih(berkas);
+    };
+    input.click();
+  };
+
+  // Upload/hapus berkas hanya menggerakkan POINTER di form lokal.
+  // Suntingan lain yang belum disimpan tetap apa adanya (dan Batal tetap
+  // membatalkannya) — berkasnya persisten di server, editnya belum.
+  // Tanpa suntingan lokal, prop kartu yang sudah diperbarui halaman
+  // yang menampilkan pointer baru; suntingan tidak dibuat-buat.
+  const terapkanPointerDokumen = (
+    jenis: 'fotoNota' | 'buktiBayar',
+    dariServer: KartuPo | null
+  ) => {
+    if (!dariServer) return;
+    setSunting((prev) =>
+      prev
+        ? jenis === 'fotoNota'
+          ? { ...prev, fotoNota: dariServer.fotoNota, fotoNotaFileId: dariServer.fotoNotaFileId }
+          : { ...prev, buktiBayar: dariServer.buktiBayar, buktiBayarFileId: dariServer.buktiBayarFileId }
+        : prev
+    );
+  };
+  const terapkanPointerFotoItem = (key: number, baru: BarisItem | null) => {
+    if (!baru) return;
+    setSunting((prev) =>
+      prev
+        ? {
+            ...prev,
+            items: prev.items.map((x) =>
+              x.key === key ? { ...x, foto: baru.foto, fotoFileId: baru.fotoFileId } : x
+            ),
+          }
+        : prev
+    );
   };
 
   return (
@@ -759,12 +1030,38 @@ export function IsiPopup({
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="po-vendor">Vendor</Label>
-              <Input
-                id="po-vendor"
-                value={form.vendor}
-                disabled={!bolehEdit}
-                onChange={(e) => ubahInfo({ vendor: e.target.value })}
-              />
+              {bolehEdit && vendorList.length > 0 ? (
+                <Select
+                  value={form.vendorId != null ? String(form.vendorId) : form.vendor}
+                  onValueChange={(v) => {
+                    if (v === null) return;
+                    const vendor = vendorList.find((x) => String(x.id) === v);
+                    if (vendor) ubahInfo({ vendor: vendor.nama, vendorId: vendor.id });
+                  }}
+                >
+                  <SelectTrigger id="po-vendor" className="w-full">
+                    <SelectValue placeholder="Pilih vendor">
+                      {(v: string) =>
+                        vendorList.find((x) => String(x.id) === v)?.nama ?? form.vendor ?? v
+                      }
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    {vendorList.map((v) => (
+                      <SelectItem key={v.id} value={String(v.id)}>
+                        {v.nama}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              ) : (
+                <Input
+                  id="po-vendor"
+                  value={form.vendor}
+                  disabled={!bolehEdit}
+                  onChange={(e) => ubahInfo({ vendor: e.target.value, vendorId: null })}
+                />
+              )}
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="po-tgl">Tgl PO</Label>
@@ -797,8 +1094,9 @@ export function IsiPopup({
                       jenis: jenisUntuk(v)[0] ?? '',
                       // Satu PO = satu kategori, jadi material di baris item yang
                       // tidak lagi sesuai harus ikut dibersihkan — kalau tidak,
-                      // kolom Kategori di atas berbohong.
-                      items: [],
+                      // kolom Kategori di atas berbohong. Item yang sudah
+                      // datang tidak pernah dibuang (backend 409).
+                      items: form.items.filter((b) => b.datang === true),
                     });
                   }}
                 >
@@ -992,27 +1290,38 @@ export function IsiPopup({
             items={items}
             setItems={setItems}
             onstageDatang={onstageDatang[form.id] ?? []}
+            masterMaterial={masterMaterial}
             onPilihFoto={(item) => {
-              // Pratinjau: foto belum dikirim ke server. Object URL supaya
-              // kolomnya terlihat terisi tanpa menyentuh berkas di disk.
-              // Saat terhubung ke API, titik ini yang memanggil `unggahFoto()`
-              // — dan harus punya tabel pemilik lebih dulu (lihat Q7 di
-              // `.scratch/production-fulfillment-tahap/`).
-              const input = document.createElement('input');
-              input.type = 'file';
-              input.accept = 'image/jpeg,image/png,image/webp';
-              input.onchange = () => {
-                const berkas = input.files?.[0];
-                if (!berkas) return;
-                setItems((lama) =>
-                  lama.map((x) =>
-                    x.key === item.key ? { ...x, foto: URL.createObjectURL(berkas) } : x
-                  )
+              if (!aksi.unggahFotoItem) return;
+              pilihBerkas('image/jpeg,image/png,image/webp,application/pdf', (berkas) => {
+                void aksi.unggahFotoItem?.(kartuSimpan, item, berkas).then((baru) =>
+                  terapkanPointerFotoItem(item.key, baru)
                 );
-              };
-              input.click();
+              });
             }}
-            onDatang={(kunci, sudah) => aksi.tandaiDatang(form.id, kunci, sudah)}
+            onHapusFoto={
+              aksi.hapusFotoItem
+                ? (item) =>
+                    aksi.hapusFotoItem?.(kartuSimpan, item).then((baru) =>
+                      terapkanPointerFotoItem(item.key, baru)
+                    )
+                : undefined
+            }
+            onBuatMaster={
+              aksi.buatMaster
+                ? (item) =>
+                    aksi.buatMaster?.(item, form.kategori, form.jenis).then((baru) => {
+                      if (baru) setItems((lama) => lama.map((x) => (x.key === item.key ? { ...baru, key: x.key } : x)));
+                    })
+                : undefined
+            }
+            onDatang={(item) => {
+              // Centang datang menyimpan edit popup dulu (di handler
+              // halaman: PUT lalu arrive). Sukses = suntingan lokal
+              // memang sudah tersimpan, jadi dibuang lewat `jalankan`;
+              // gagal = suntingan dipertahankan + error tampil.
+              void jalankan(() => aksi.tandaiDatang(kartuSimpan, item));
+            }}
             bolehEdit={bolehEdit}
             bolehDatang={bolehDatang}
           />
@@ -1039,18 +1348,40 @@ export function IsiPopup({
                 // tahap ini masih menerima dokumen baru.
                 bisaUnggah={bolehUnggahFoto}
                 keterangan="Belum ada foto nota"
-                onPilih={(berkas) =>
-                  ubahInfo({ fotoNota: URL.createObjectURL(berkas) })
+                onPilih={(berkas) => {
+                  void aksi
+                    .unggahDokumen?.(kartuSimpan, 'fotoNota', berkas)
+                    .then((dariServer) => terapkanPointerDokumen('fotoNota', dariServer));
+                }}
+                onHapus={
+                  form.fotoNotaFileId
+                    ? () => {
+                        void aksi
+                          .hapusDokumen?.(kartuSimpan, 'fotoNota')
+                          .then((dariServer) => terapkanPointerDokumen('fotoNota', dariServer));
+                      }
+                    : undefined
                 }
               />
               <SlotFoto
                 judul="Bukti Pembayaran"
                 foto={form.buktiBayar}
-                // Slot tampilan saja. Belum ada hubungan ke pembayaran, jadi
-                // tidak ada tombol: halaman ini belum boleh jadi tempat
-                // mengunggah bukti ke tabel yang belum ada.
-                bisaUnggah={false}
-                keterangan="Hanya menampilkan foto. Hubungan ke pembayaran dikerjakan nanti."
+                bisaUnggah={bolehUnggahFoto}
+                keterangan="Belum ada bukti pembayaran"
+                onPilih={(berkas) => {
+                  void aksi
+                    .unggahDokumen?.(kartuSimpan, 'buktiBayar', berkas)
+                    .then((dariServer) => terapkanPointerDokumen('buktiBayar', dariServer));
+                }}
+                onHapus={
+                  form.buktiBayarFileId
+                    ? () => {
+                        void aksi
+                          .hapusDokumen?.(kartuSimpan, 'buktiBayar')
+                          .then((dariServer) => terapkanPointerDokumen('buktiBayar', dariServer));
+                      }
+                    : undefined
+                }
               />
             </div>
           </div>
@@ -1063,10 +1394,18 @@ export function IsiPopup({
             (pola footer popup Production); `pt-4` menjaga jarak kalau
             isinya panjang dan bar ini mengikuti aliran. */}
         <div className="mt-auto pt-4">
+        {galat && (
+          <p role="alert" className="mb-2 rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive">
+            {galat}
+          </p>
+        )}
         <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3">
           <p className="text-xs text-muted-foreground">
             {stage ? `Tahap: ${stage.label}` : ''}
             {items.length === 0 && ' — belum ada material'}
+            {items.length > 0 &&
+              !itemValid &&
+              ' — item wajib nyambung master dengan qty lebih dari 0'}
             {/* Di tahap read-only tidak ada `sunting` sama sekali (semua
                 kontrol mati), jadi tanpa baris ini popup terlihat seperti
                 sedang menunggu sesuatu — padahal memang sudah selesai dan
@@ -1075,22 +1414,33 @@ export function IsiPopup({
           </p>
           <div className="flex gap-2">
             {sunting && bolehEdit && (
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => {
-                  aksi.simpan(kartuSimpan);
-                  setSunting(null);
-                }}
-              >
-                Simpan
-              </Button>
+              <>
+                {/* Batal membuang suntingan lokal saja. Berkas yang sudah
+                    diunggah tetap persisten (pointernya sudah di server),
+                    edit lain yang belum disimpan hilang. */}
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={sibuk}
+                  onClick={() => setSunting(null)}
+                >
+                  Batal
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={sibuk}
+                  onClick={() => void jalankan(() => aksi.simpan(kartuSimpan))}
+                >
+                  {sibuk ? 'Menyimpan…' : 'Simpan'}
+                </Button>
+              </>
             )}
             {stageBerikutnya && (
               <Button
                 size="sm"
-                disabled={!bisaLanjut}
-                onClick={() => aksi.lanjutStage(kartuSimpan)}
+                disabled={!bisaLanjut || sibuk}
+                onClick={() => void jalankan(() => aksi.lanjutStage(kartuSimpan))}
               >
                 {stage?.id === 'diajukan' ? 'Setujui' : `Lanjut ke ${stageBerikutnya.label}`}
               </Button>
@@ -1098,8 +1448,8 @@ export function IsiPopup({
             {stage?.id === 'diterima' && (
               <Button
                 size="sm"
-                disabled={!bisaSelesaikan}
-                onClick={() => aksi.selesaikan(kartuSimpan)}
+                disabled={!bisaSelesaikan || sibuk}
+                onClick={() => void jalankan(() => aksi.selesaikan(kartuSimpan))}
               >
                 Tandai Selesai
               </Button>
@@ -1156,7 +1506,7 @@ function SeksiDiskusiPo({
   labelLanjut?: string;
   onLanjut?: () => void;
   /** Tidak ada = kolom ketik tidak tampil (mis. smoke test tanpa aksi kirim). */
-  onKirim?: (isi: string) => void;
+  onKirim?: (isi: string) => Promise<boolean> | boolean | void;
 }) {
   const [teks, setTeks] = useState('');
   const [cariTerbuka, setCariTerbuka] = useState(false);
@@ -1166,8 +1516,11 @@ function SeksiDiskusiPo({
   const kirim = () => {
     const isi = teks.trim();
     if (!isi) return;
-    onKirim?.(isi);
-    setTeks('');
+    // Teks hanya dibersihkan setelah server mengiyakan; gagal simpan tidak
+    // boleh menghilangkan pesan yang sudah diketik.
+    void Promise.resolve(onKirim?.(isi)).then((hasil) => {
+      if (hasil !== false) setTeks('');
+    });
   };
 
   // Belum ada akun user sungguhan (AUTO_LOGIN: semua orang 'admin') — pesan
@@ -1487,6 +1840,9 @@ export default function PopupPo({
   onstageDatang,
   aksi,
   onTutup,
+  masterMaterial,
+  vendorList,
+  galat,
 }: {
   kartu: KartuPo | null;
   stage: StagePapan | undefined;
@@ -1494,6 +1850,9 @@ export default function PopupPo({
   onstageDatang: Record<string, string[]>;
   aksi: AksiPo;
   onTutup: () => void;
+  masterMaterial?: MasterMaterial[];
+  vendorList?: VendorMaster[];
+  galat?: string | null;
 }) {
   // Panel Discussion dibuka/tutup per popup — polanya sama dengan popup
   // Production (chatOpen di pembungkusnya, bukan di IsiPopup).
@@ -1529,6 +1888,9 @@ export default function PopupPo({
               aksi={aksi}
               chatOpen={chatOpen}
               onToggleChat={() => setChatOpen((v) => !v)}
+              masterMaterial={masterMaterial}
+              vendorList={vendorList}
+              galat={galat}
             />
             {/*
               X pojok kanan atas GANDA (pola popup Production): kalau panel

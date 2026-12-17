@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ListFilter, Plus, Search, SlidersHorizontal } from 'lucide-react';
+import { ListFilter, Plus, Search, SlidersHorizontal, TriangleAlert } from 'lucide-react';
 import {
   Kanban,
   KanbanBoard,
@@ -22,12 +22,24 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
+import { Skeleton } from '@/components/ui/skeleton';
 import { cn } from '@/lib/utils';
-import { kartuKeBaris, muatKartu, simpanKartu } from '@/lib/fulfillmentApi';
+import { kartuBolehPersist, kartuKeBaris, muatKartu, simpanKartu } from '@/lib/fulfillmentApi';
+import { useKartuHppLive } from '@/lib/useMasterData';
+import {
+  hapusBerkas,
+  kelompokkanBerkas,
+  muatBerkas,
+  muatKunci,
+  pesanGalat,
+  toggleKunci,
+  unggahBerkas,
+  type MetadataBerkas,
+  type StoreBukti,
+} from '@/lib/liveSemuaApi';
 import KartuFulfillment from './KartuFulfillment';
 import PopupKartu, { type AksiStage } from './PopupKartu';
 import SeksiHppPrice, { type BuktiHppPrice } from './SeksiHppPrice';
-import { barisContoh as barisContohHpp } from '@/pages/HppPratinjau';
 import FormProduksiBaru from './FormProduksiBaru';
 import type {
   BahanTerkunci,
@@ -39,17 +51,16 @@ import type {
   DataProduksiBaru,
   DataTahapAkhir,
   KartuPdff,
+  KomponenPricingPersen,
   KedatanganKartu,
   KembalikanCutting,
   StagePapan,
 } from './data-kanban';
 import {
-  BUKTI_CUTTING_CONTOH,
-  BUKTI_HPP_CONTOH,
-  BUKTI_TAHAP_CONTOH,
   CUTTING_PCS_CONTOH,
   KEDATANGAN_CONTOH,
   kartuBaru,
+  pastikanIdKedatangan,
   ringkasCutting,
   stageKartu,
   stageSetelah,
@@ -90,50 +101,42 @@ import {
 // `Record<kartuId, Record<jenis, BerkasBukti[]>>` — jadi perbedaan store tidak
 // perlu membawa perbedaan aturan.
 
-/** Tambah satu berkas ke satu kartu pada satu jenis bukti. */
-function tambahBerkas(
+/**
+ * Tambah metadata berkas DARI SERVER ke satu store. State hanya berubah
+ * setelah unggah berhasil — berkas yang gagal unggah tidak pernah tampil
+ * sebagai bukti yang sudah terkumpul (gerbang stage membaca store ini).
+ */
+function tambahMetadata(
   lama: BuktiCutting,
   kartuId: string,
   jenis: string,
-  berkas: File
+  meta: MetadataBerkas
 ): BuktiCutting {
   const jenisKartu: Record<string, BerkasBukti[]> = { ...(lama[kartuId] ?? {}) };
   const daftar = [...(jenisKartu[jenis] ?? [])];
-  // Berkas dengan nama sama tidak dihitung dua kali: `multiple` memungkinkan hal
-  // itu, dan tanpa penjagaan dua baris dengan nama identik membuat tombol hapus
-  // pertama ikut menghapus yang kedua diam-diam.
-  if (!daftar.some((b) => b.nama === berkas.name)) {
+  if (!daftar.some((b) => b.id === meta.id)) {
     daftar.push({
-      nama: berkas.name,
-      ukuran: berkas.size,
-      tipe: berkas.type,
-      url: URL.createObjectURL(berkas),
+      id: meta.id,
+      nama: meta.nama,
+      ukuran: meta.ukuran,
+      tipe: meta.mime,
+      url: meta.url,
+      ...(meta.kedatangan_id ? { kedatanganId: meta.kedatangan_id } : {}),
     });
-  } else {
-    // Kembar yang ditolak tidak boleh menggantungkan object URL sia-sia: tidak
-    // ada yang akan pernah merevoke-nya.
-    return lama;
   }
   jenisKartu[jenis] = daftar;
   return { ...lama, [kartuId]: jenisKartu };
 }
 
-/** Buang satu berkas dari satu kartu pada satu jenis bukti. */
-function buangBerkas(
+/** Buang satu berkas (berdasarkan id server) dari satu store. */
+function buangMetadata(
   lama: BuktiCutting,
   kartuId: string,
   jenis: string,
-  nama: string
+  berkasId: string
 ): BuktiCutting {
   const jenisKartu: Record<string, BerkasBukti[]> = { ...(lama[kartuId] ?? {}) };
-  const sisa = (jenisKartu[jenis] ?? []).filter((b) => b.nama !== nama);
-  // Object URL tidak dikumpulkan garbage collector seperti memori biasa —
-  // satu-satunya cara melepaskannya adalah revoke eksplisit, dan tanpa ini
-  // setiap unggahan menahan isi berkasnya sampai halaman ditutup.
-  for (const b of jenisKartu[jenis] ?? []) {
-    if (b.nama === nama) URL.revokeObjectURL(b.url);
-  }
-  jenisKartu[jenis] = sisa;
+  jenisKartu[jenis] = (jenisKartu[jenis] ?? []).filter((b) => b.id !== berkasId);
   return { ...lama, [kartuId]: jenisKartu };
 }
 
@@ -151,6 +154,11 @@ export default function PapanFulfillment({
   /** Papan mana yang sedang dibuka — menentukan daftar kategori vendor di form. */
   sumber: 'production' | 'whitelabel';
 }) {
+  // Hasil HPP live bersama: dimuat sekali di papan (hook/cache
+  // useMasterData), lalu peta cardId -> hasil mapper diteruskan ke badge
+  // Kartu, gerbang Lanjut Popup, dan Seksi HPP. Production saja —
+  // White Label membaca payment tahap akhir kartu.
+  const hppLive = useKartuHppLive(sumber);
   const [terbukaId, setTerbukaId] = useState<string | null>(null);
   /**
    * Morph Geser sedang berjalan (Create dari picker → kartu). True hanya
@@ -202,6 +210,25 @@ export default function PapanFulfillment({
   const [sumberTermuat, setSumberTermuat] = useState<string | null>(null);
   /** Cuplikan terakhir yang tersimpan per id — penanda "sudah sinkron". */
   const cuplikanTersimpan = useRef(new Map<string, string>());
+  /**
+   * Id kartu yang sudah pernah tersimpan lewat autosave (kartu baru di
+   * papan yang tersambung). Versi state dari cuplikan di atas, supaya
+   * banner/gembok upload-Kunci ikut terbuka begitu simpan pertama
+   * berhasil — ref saja tidak memicu render ulang.
+   */
+  const [idTersimpan, setIdTersimpan] = useState<ReadonlySet<string>>(new Set());
+  /**
+   * Antrean mutasi bukti/Kunci: SATU-SATU, tidak paralel. Token CSRF
+   * dirotasi server setelah tiap mutasi; dua mutasi bersamaan (multi-
+   * upload, centang Kunci cepat, hapus berkas) membuat yang kedua
+   * membawa token hangus.
+   */
+  const antreanMutasi = useRef<Promise<unknown>>(Promise.resolve());
+  const antreMutasi = useCallback(<T,>(kerja: () => Promise<T>): Promise<T> => {
+    const hasil = antreanMutasi.current.then(kerja, kerja);
+    antreanMutasi.current = hasil.catch(() => {});
+    return hasil;
+  }, []);
   // Cari + filter papan (permintaan pemilik 2026-10-27): teks cari, vendor,
   // dan status draft. Filter multi-pilih per dimensi, seperti filter di
   // halaman Register: array kosong = dimensi itu tidak menyaring. Hidup di
@@ -233,17 +260,10 @@ export default function PapanFulfillment({
    * seam-nya aktif. Kolomnya urusan lapisan data, bukan popup ini.
    */
   const [bahanTerkunci, setBahanTerkunci] = useState<BahanTerkunci>(() => ({}));
-  // Dimulai dari `BUKTI_CUTTING_CONTOH` — pola yang sama: disalin dua tingkat
-  // (per kartu, per jenis) supaya hapus/tambah berkas tidak menyentuh
-  // konstantanya.
-  const [buktiCutting, setBuktiCutting] = useState<BuktiCutting>(() =>
-    Object.fromEntries(
-      Object.entries(BUKTI_CUTTING_CONTOH).map(([id, isi]) => [
-        id,
-        Object.fromEntries(Object.entries(isi).map(([jenis, berkas]) => [jenis, [...berkas]])),
-      ])
-    )
-  );
+  // Bukti TIDAK di-seed dari contoh: isinya dimuat dari
+  // /api/live-semua/files per kartu. Gagal muat/DDL belum jalan = store
+  // kosong + banner error, bukan bukti contoh yang membuka gerbang stage.
+  const [buktiCutting, setBuktiCutting] = useState<BuktiCutting>({});
   /**
    * Bukti kalkulasi HPP — store TERPISAH dari `buktiCutting`.
    *
@@ -252,14 +272,7 @@ export default function PapanFulfillment({
    * Bukti HPP yang ikut di sana akan membuat kartu Cutting terlihat selesai
    * tanpa bukti potong yang sah. Bentuk dan aturannya sama, asalnya tidak.
    */
-  const [buktiHpp, setBuktiHpp] = useState<BuktiHppPrice>(() =>
-    Object.fromEntries(
-      Object.entries(BUKTI_HPP_CONTOH).map(([id, isi]) => [
-        id,
-        Object.fromEntries(Object.entries(isi).map(([jenis, berkas]) => [jenis, [...berkas]])),
-      ])
-    )
-  );
+  const [buktiHpp, setBuktiHpp] = useState<BuktiHppPrice>({});
   /**
    * Bukti tiga tahap akhir — store KETIGA, terpisah dari dua di atas.
    *
@@ -268,14 +281,7 @@ export default function PapanFulfillment({
    * terpisah tetap sama: `ringkasCutting` membaca `buktiCutting` sebagai syarat
    * keluar dari Cutting, dan berkas dari tahap ini tidak boleh ikut ke sana.
    */
-  const [buktiTahap, setBuktiTahap] = useState<BuktiTahapAkhir>(() =>
-    Object.fromEntries(
-      Object.entries(BUKTI_TAHAP_CONTOH).map(([id, isi]) => [
-        id,
-        Object.fromEntries(Object.entries(isi).map(([jenis, berkas]) => [jenis, [...berkas]])),
-      ])
-    )
-  );
+  const [buktiTahap, setBuktiTahap] = useState<BuktiTahapAkhir>({});
   /**
    * Bukti penerimaan (stage Receive) — store KEEMPAT.
    *
@@ -360,57 +366,62 @@ export default function PapanFulfillment({
   // terkunci akan membekukan data yang justru sedang didemokan — tanpa
   // tombol Kembalikan pun, karena tidak ada jejak pengembaliannya.
   const [disetujuiCutting, setDisetujuiCutting] = useState<Record<string, boolean>>({});
+  /** Error muat/unggah bukti + Kunci — ditampilkan jujur, ada Coba lagi. */
+  const [galatBukti, setGalatBukti] = useState<string | null>(null);
+  /** Error simpan kartu ke database (autosave). */
+  const [galatSimpan, setGalatSimpan] = useState<string | null>(null);
+  const [ulangSimpan, setUlangSimpan] = useState(0);
+  const [memuatPapan, setMemuatPapan] = useState(true);
 
-  // Object URL dari pratinjau bukti tidak bisa dibiarkan menggantung.
-  // Menyimpan state-nya di ref membuat cleanup terakhir bisa membaca nilai
-  // terbaru tanpa harus menggantungkan effect ini ke setiap perubahan — kalau
-  // dependensinya ikut `buktiCutting`, effect akan mencabut URL berkas yang
-  // masih tampil setiap kali berkas lain ditambahkan.
-  //
-  // KETIGA store ikut di sini. Effect-nya satu, tiap URL dicabut satu kali;
-  // kalau dipisah jadi tiga effect, ref untuk masing-masing store harus diurus
-  // sendiri-sendiri, padahal bentuk cleanup-nya identik — dan satu store yang
-  // lupa didaftarkan berarti berkasnya menahan memori sampai halaman ditutup,
-  // tanpa gejala apa pun.
-  const buktiRef = useRef({
-    cutting: buktiCutting,
-    hpp: buktiHpp,
-    tahap: buktiTahap,
-    receive: buktiReceive,
-  });
-  buktiRef.current = {
-    cutting: buktiCutting,
-    hpp: buktiHpp,
-    tahap: buktiTahap,
-    receive: buktiReceive,
-  };
-  useEffect(
-    () => () => {
-      const semua = [
-        buktiRef.current.cutting,
-        buktiRef.current.hpp,
-        buktiRef.current.tahap,
-        buktiRef.current.receive,
-      ];
-      for (const perKartu of semua) {
-        for (const perJenis of Object.values(perKartu)) {
-          for (const daftar of Object.values(perJenis)) {
-            for (const b of daftar) URL.revokeObjectURL(b.url);
-          }
-        }
-      }
-    },
-    []
-  );
+  /**
+   * Muat berkas bukti (4 store) + checklist Kunci untuk kartu-kartu server.
+   * Gagal (termasuk 503 DDL_BELUM_JALAN) = banner error + store kosong;
+   * tidak ada bukti contoh yang disisipkan sebagai pengganti.
+   */
+  const muatBerkasDanKunci = useCallback(async (ids: string[]) => {
+    try {
+      const [kunci, ...perKartu] = await Promise.all([
+        muatKunci(),
+        ...ids.map((id) => muatBerkas('fulfillment', id)),
+      ]);
+      const cutting: BuktiCutting = {};
+      const hpp: BuktiHppPrice = {};
+      const tahap: BuktiTahapAkhir = {};
+      const receive: BuktiReceive = {};
+      ids.forEach((id, i) => {
+        const g = kelompokkanBerkas(perKartu[i]);
+        if (Object.keys(g.buktiCutting).length > 0) cutting[id] = g.buktiCutting;
+        if (Object.keys(g.buktiHpp).length > 0) hpp[id] = g.buktiHpp;
+        if (Object.keys(g.buktiTahap).length > 0) tahap[id] = g.buktiTahap;
+        if (Object.keys(g.buktiReceive).length > 0) receive[id] = g.buktiReceive;
+      });
+      setBahanTerkunci(kunci);
+      setBuktiCutting(cutting);
+      setBuktiHpp(hpp);
+      setBuktiTahap(tahap);
+      setBuktiReceive(receive);
+      setGalatBukti(null);
+    } catch (e) {
+      setGalatBukti(`Gagal memuat bukti & Kunci dari database: ${pesanGalat(e)}`);
+    }
+  }, []);
 
   // Muat kartu dari database saat papan dibuka/berganti. Gagal (tabel belum
-  // dibuat, backend mati) = tetap tampil dengan data contoh; `sumberTermuat`
-  // tidak ikut maju sehingga effect simpan di bawah tidak menulis apa pun.
+  // dibuat, backend mati) = tetap tampil dengan data contoh berlabel
+  // "contoh"; `sumberTermuat` tidak ikut maju sehingga effect simpan di
+  // bawah tidak menulis apa pun.
   useEffect(() => {
     let batal = false;
     muatKartu(sumber)
       .then(({ kartu: dimuat, simpanan, tabelBelumAda }) => {
-        if (batal || tabelBelumAda) return;
+        if (batal) return;
+        setMemuatPapan(false);
+        if (tabelBelumAda) {
+          setGalatBukti(
+            'Tabel kartu fulfillment belum ada di database — papan menampilkan kartu contoh dan bukti/Kunci belum persisten.'
+          );
+          return;
+        }
         // Isi store terpisah dari barisnya, supaya pcs cutting, kedatangan,
         // dan riwayat kembalikan yang tersimpan ikut kembali ke layar.
         const dariSimpanan = <T,>(
@@ -443,6 +454,7 @@ export default function PapanFulfillment({
           ...sebelum,
           ...dariSimpanan((s) => s.temuanTertutup),
         }));
+        setIdTersimpan(new Set());
         cuplikanTersimpan.current = new Map(
           dimuat.map((k) => [
             k.id,
@@ -451,20 +463,41 @@ export default function PapanFulfillment({
         );
         setKartuServer(dimuat);
         setSumberTermuat(sumber);
+        void muatBerkasDanKunci(dimuat.map((k) => k.id));
       })
-      .catch(() => {
-        // Tetap tampil dengan data contoh; tidak ada yang perlu diberitahu
-        // di layar — banner pratinjau sudah menjelaskan keadaannya.
+      .catch((e) => {
+        if (batal) return;
+        setMemuatPapan(false);
+        setGalatBukti(`Gagal memuat kartu dari database: ${pesanGalat(e)}`);
       });
     return () => {
       batal = true;
     };
-  }, [sumber]);
+  }, [sumber, muatBerkasDanKunci]);
 
   // Daftar server hanya berlaku untuk papan yang memuatnya. Null = belum
   // dimuat / papan sudah berganti: `semua` memakai kartu contoh.
   const kartuEfektif = sumberTermuat === sumber ? kartuServer : null;
   const serverSiap = kartuEfektif !== null;
+  /**
+   * Kartu yang boleh menulis persisten (bukti/Kunci). Kartu contoh
+   * fallback saat muat gagal TIDAK boleh: owner berkasnya tidak ada di
+   * server dan buktinya akan membuka gerbang kartu yang tidak ada.
+   * Kartu baru di papan tersambung boleh setelah autosave pertamanya
+   * berhasil (`idTersimpan`).
+   */
+  const idServer = useMemo(
+    () => new Set((kartuEfektif ?? []).map((k) => k.id)),
+    [kartuEfektif],
+  );
+  const bolehPersist = useCallback(
+    (kartuId: string) =>
+      kartuBolehPersist({ serverSiap, idServer, idTersimpan, kartuId }),
+    [serverSiap, idServer, idTersimpan],
+  );
+  const alasanPersistNonaktif = serverSiap
+    ? 'Kartu ini belum tersimpan di database — upload bukti dan Kunci dinonaktifkan sampai kartu tersimpan.'
+    : 'Kartu contoh — data database belum termuat, jadi upload bukti, Kunci, dan simpan persisten dinonaktifkan.';
 
   // Kartu bawaan + kartu yang baru ditambahkan lewat form, lalu isian tiga
   // tahap akhir yang diketik orang ditumpuk di atasnya.
@@ -517,9 +550,14 @@ export default function PapanFulfillment({
         simpanKartu(baris)
           .then(() => {
             cuplikanTersimpan.current.set(k.id, cuplikan);
+            setIdTersimpan((lama) => (lama.has(k.id) ? lama : new Set(lama).add(k.id)));
+            setGalatSimpan(null);
           })
           .catch((e) => {
-            console.error('[fulfillment] Gagal menyimpan kartu', k.id, e);
+            // Cuplikan tidak maju, jadi Coba lagi mengirim ulang kartu ini.
+            setGalatSimpan(
+              `Gagal menyimpan kartu ${k.workcode} ke database: ${pesanGalat(e)} — perubahan belum tersimpan.`
+            );
           });
       }
     }, 1000);
@@ -535,6 +573,7 @@ export default function PapanFulfillment({
     disetujuiCutting,
     sudahLewat,
     temuanTertutup,
+    ulangSimpan,
   ]);
 
   // Cari mencocokkan nama produk + workcode; filter vendor memakai nama
@@ -641,6 +680,91 @@ export default function PapanFulfillment({
     }));
   };
 
+  /**
+   * Handler bukti satu store: unggah/hapus LANGSUNG ke API, state diganti
+   * dari metadata server. Gagal = banner error dan store tidak berubah,
+   * jadi gerbang stage tidak pernah terbuka oleh berkas yang tidak ada.
+   */
+  const handlerBukti = (
+    store: StoreBukti,
+    isi: BuktiCutting,
+    setIsi: React.Dispatch<React.SetStateAction<BuktiCutting>>
+  ) => ({
+    tambah: (k: KartuPdff, jenis: string, berkas: File, kedatanganId?: string) => {
+      if (!bolehPersist(k.id)) {
+        setGalatBukti(alasanPersistNonaktif);
+        return Promise.resolve();
+      }
+      return antreMutasi(async () => {
+        try {
+          const meta = await unggahBerkas({
+            ownerType: 'fulfillment',
+            ownerId: k.id,
+            store,
+            jenis,
+            kedatanganId,
+            file: berkas,
+          });
+          setIsi((lama) => tambahMetadata(lama, k.id, jenis, meta));
+          if (store === 'buktiReceive' && kedatanganId) {
+            // Receipt terkait ikut mencatat bukti ini (jenis label + nama),
+            // supaya detail receipt menampilkannya walau metadata belum
+            // termuat ulang.
+            const label = jenis === 'surat-jalan' ? 'Surat Jalan' : 'Bukti Terima';
+            setKedatangan((lama) => ({
+              ...lama,
+              [k.id]: (lama[k.id] ?? []).map((kd) =>
+                kd.id === kedatanganId &&
+                !(kd.bukti ?? []).some((b) => b.nama === meta.nama && b.jenis === label)
+                  ? { ...kd, bukti: [...(kd.bukti ?? []), { jenis: label, nama: meta.nama }] }
+                  : kd
+              ),
+            }));
+          }
+          setGalatBukti(null);
+        } catch (e) {
+          setGalatBukti(`Gagal mengunggah bukti: ${pesanGalat(e)}`);
+        }
+      });
+    },
+    hapus: (k: KartuPdff, jenis: string, idAtauNama: string) => {
+      if (!bolehPersist(k.id)) {
+        setGalatBukti(alasanPersistNonaktif);
+        return Promise.resolve();
+      }
+      const berkas = (isi[k.id]?.[jenis] ?? []).find(
+        (b) => b.id === idAtauNama || b.nama === idAtauNama
+      );
+      if (!berkas?.id) {
+        setGalatBukti('Berkas ini tidak punya id server, tidak bisa dihapus dari database.');
+        return Promise.resolve();
+      }
+      return antreMutasi(async () => {
+        try {
+          await hapusBerkas(berkas.id as string);
+          setIsi((lama) => buangMetadata(lama, k.id, jenis, berkas.id as string));
+          if (store === 'buktiReceive' && berkas.kedatanganId) {
+            setKedatangan((lama) => ({
+              ...lama,
+              [k.id]: (lama[k.id] ?? []).map((kd) =>
+                kd.id === berkas.kedatanganId
+                  ? { ...kd, bukti: (kd.bukti ?? []).filter((b) => b.nama !== berkas.nama) }
+                  : kd
+              ),
+            }));
+          }
+          setGalatBukti(null);
+        } catch (e) {
+          setGalatBukti(`Gagal menghapus bukti: ${pesanGalat(e)}`);
+        }
+      });
+    },
+  });
+  const buktiCuttingHandler = handlerBukti('buktiCutting', buktiCutting, setBuktiCutting);
+  const buktiHppHandler = handlerBukti('buktiHpp', buktiHpp, setBuktiHpp);
+  const buktiTahapHandler = handlerBukti('buktiTahap', buktiTahap, setBuktiTahap);
+  const buktiReceiveHandler = handlerBukti('buktiReceive', buktiReceive, setBuktiReceive);
+
   const aksi: AksiStage = {
     approve: (k) => {
       // Tujuan diambil dari urutan kolom papan, bukan ditulis 'prepare': papan
@@ -714,38 +838,40 @@ export default function PapanFulfillment({
       });
     },
     ubahKunciBahan: (k, kunci, ya) => {
-      setBahanTerkunci((lama) => {
-        const isiKartu: Record<string, boolean> = { ...(lama[k.id] ?? {}) };
-        // `false` berarti centangnya DILEPAS. Kunci DIHAPUS, bukan diisi
-        // `false`: kunci yang masih ada dengan nilai `false` akan lolos
-        // pemeriksaan "sudah terkunci" di `ringkasBahan()`, dan gerbang
-        // Prepare terbuka untuk baris yang belum dikunci.
-        if (!ya) delete isiKartu[kunci];
-        else isiKartu[kunci] = true;
-        return { ...lama, [k.id]: isiKartu };
-      });
+      if (!bolehPersist(k.id)) {
+        setGalatBukti(alasanPersistNonaktif);
+        return Promise.resolve();
+      }
+      // Toggle ATOMIC satu kunci di server, state dari responsnya.
+      // Server dulu, state kemudian: gate/badge Prepare membaca state
+      // ini, jadi centang yang gagal tersimpan tidak boleh membuka
+      // gerbang. Lewat antrean mutasi yang sama dengan upload bukti
+      // supaya rotasi CSRF tidak saling menghanguskan.
+      return antreMutasi(() => toggleKunci(k.id, kunci, ya))
+        .then((tersimpan) => {
+          setBahanTerkunci((lama) => ({
+            ...lama,
+            [k.id]: Object.fromEntries(tersimpan.map((x) => [x, true as const])),
+          }));
+          setGalatBukti(null);
+        })
+        .catch((e) => {
+          setGalatBukti(`Gagal menyimpan Kunci: ${pesanGalat(e)}`);
+        });
     },
-    tambahBukti: (k, jenis, berkas) => setBuktiCutting((lama) => tambahBerkas(lama, k.id, jenis, berkas)),
-    hapusBukti: (k, jenis, nama) => setBuktiCutting((lama) => buangBerkas(lama, k.id, jenis, nama)),
-    // Dua handler di bawah sengaja memanggil fungsi yang SAMA dengan yang
-    // dipakai `tambahBukti`/`hapusBukti`, hanya dengan store berbeda. Menyalin
-    // logikanya berarti aturan "nama kembar tidak dihitung dua kali" dan revoke
-    // object URL punya dua versi yang bisa berbeda.
-    tambahBuktiHpp: (k, jenis, berkas) => setBuktiHpp((lama) => tambahBerkas(lama, k.id, jenis, berkas)),
-    hapusBuktiHpp: (k, jenis, nama) => setBuktiHpp((lama) => buangBerkas(lama, k.id, jenis, nama)),
-    // Tiga tahap akhir memakai fungsi yang sama lagi, dengan store ketiga.
-    // Aturan "nama kembar tidak dihitung dua kali" dan revoke object URL tetap
-    // satu implementasi.
-    tambahBuktiTahap: (k, jenis, berkas) =>
-      setBuktiTahap((lama) => tambahBerkas(lama, k.id, jenis, berkas)),
-    hapusBuktiTahap: (k, jenis, nama) => setBuktiTahap((lama) => buangBerkas(lama, k.id, jenis, nama)),
-    // Receive memakai fungsi yang sama lagi, dengan store keempat.
-    tambahBuktiReceive: (k, jenis, berkas) =>
-      setBuktiReceive((lama) => tambahBerkas(lama, k.id, jenis, berkas)),
-    hapusBuktiReceive: (k, jenis, nama) =>
-      setBuktiReceive((lama) => buangBerkas(lama, k.id, jenis, nama)),
-    simpanKedatangan: (k, data) =>
+    tambahBukti: buktiCuttingHandler.tambah,
+    hapusBukti: buktiCuttingHandler.hapus,
+    tambahBuktiHpp: buktiHppHandler.tambah,
+    hapusBuktiHpp: buktiHppHandler.hapus,
+    tambahBuktiTahap: buktiTahapHandler.tambah,
+    hapusBuktiTahap: buktiTahapHandler.hapus,
+    tambahBuktiReceive: buktiReceiveHandler.tambah,
+    hapusBuktiReceive: buktiReceiveHandler.hapus,
+    simpanKedatangan: (k, dataMentah) =>
       setKedatangan((lama) => {
+        // Id stabil dipastikan di sini juga: bukti Receive mengait lewat id
+        // ini dan simpan kartu mempertahankannya.
+        const data = pastikanIdKedatangan(k.id, dataMentah);
         const punya = lama[k.id] ?? [];
         // Dicocokkan lewat `urut`, bukan posisi di array: yang dikirim dari
         // formulir adalah salinan satu kedatangan, dan mencarinya berdasarkan
@@ -755,11 +881,37 @@ export default function PapanFulfillment({
         const baru = ada ? punya.map((x) => (x.urut === data.urut ? data : x)) : [...punya, data];
         return { ...lama, [k.id]: baru };
       }),
-    hapusKedatangan: (k, urut) =>
+    hapusKedatangan: (k, urut) => {
+      const dibuang = (kedatangan[k.id] ?? []).find((x) => x.urut === urut);
       setKedatangan((lama) => ({
         ...lama,
         [k.id]: (lama[k.id] ?? []).filter((x) => x.urut !== urut),
-      })),
+      }));
+      // Berkas bukti receipt yang dibuang ikut dihapus dari server supaya
+      // tidak yatim; gagal hapus dilaporkan, bukan didiamkan.
+      if (dibuang?.id && bolehPersist(k.id)) {
+        const berkas = Object.values(buktiReceive[k.id] ?? {})
+          .flat()
+          .filter((b) => b.kedatanganId === dibuang.id && b.id);
+        // Berurutan lewat antrean mutasi (rotasi CSRF), bukan paralel.
+        void antreMutasi(async () => {
+          for (const b of berkas) {
+            try {
+              await hapusBerkas(b.id as string);
+              setBuktiReceive((lama) => {
+                let hasil = lama;
+                for (const jenis of Object.keys(lama[k.id] ?? {})) {
+                  hasil = buangMetadata(hasil, k.id, jenis, b.id as string);
+                }
+                return hasil;
+              });
+            } catch (e) {
+              setGalatBukti(`Draft dibuang, berkas buktinya gagal dihapus: ${pesanGalat(e)}`);
+            }
+          }
+        });
+      }
+    },
     tutupTemuan: (k, id) =>
       setTemuanTertutup((lama) => {
         const punya = lama[k.id] ?? [];
@@ -850,7 +1002,7 @@ export default function PapanFulfillment({
         // secara khusus. Pemanggilnyalah yang tahu kolom mana yang dia ubah —
         // lihat pemanggilan di `PopupKartu.tsx`, yang selalu memasangkan nama
         // kolom dengan jenis nilainya.
-        const peta = isi as Record<string, string | number | boolean | undefined>;
+        const peta = isi as Record<string, string | number | boolean | KomponenPricingPersen | undefined>;
         if (nilai === undefined) delete peta[kolom];
         else peta[kolom] = nilai;
         return { ...lama, [k.id]: isi };
@@ -892,6 +1044,47 @@ export default function PapanFulfillment({
           kartu yang tampil, jadi keterangannya duduk di sebelah kontrolnya.
           Baris ini `shrink-0` supaya tinggi papan (Kanban `flex-1`) tidak
           ikut tertekan saat barisnya membungkus di layar sempit. */}
+      {(galatBukti || galatSimpan) && (
+        <div
+          role="alert"
+          className="flex shrink-0 flex-wrap items-center gap-2 rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive"
+        >
+          <TriangleAlert className="size-4 shrink-0" />
+          <span className="flex-1">{galatBukti ?? galatSimpan}</span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              if (galatSimpan) setUlangSimpan((n) => n + 1);
+              if (galatBukti && kartuEfektif) {
+                void muatBerkasDanKunci(kartuEfektif.map((k) => k.id));
+              }
+            }}
+          >
+            Coba lagi
+          </Button>
+        </div>
+      )}
+      {!memuatPapan && !serverSiap && (
+        <div
+          role="alert"
+          className="flex shrink-0 flex-wrap items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200"
+        >
+          <TriangleAlert className="size-4 shrink-0" />
+          <span className="flex-1">{alasanPersistNonaktif}</span>
+        </div>
+      )}
+      {memuatPapan && (
+        <div aria-busy="true" aria-label="Memuat papan" className="flex shrink-0 gap-3 overflow-hidden">
+          {stages.slice(0, 5).map((stage) => (
+            <div key={stage.id} className="w-[280px] shrink-0 space-y-2 rounded-xl border bg-muted/40 p-2">
+              <Skeleton className="h-4 w-24" />
+              <Skeleton className="h-28 w-full" />
+            </div>
+          ))}
+        </div>
+      )}
       <div className="flex shrink-0 flex-wrap items-center gap-3">
         <div className="relative w-full max-w-xs sm:w-auto">
           <Search
@@ -996,10 +1189,14 @@ export default function PapanFulfillment({
           </DropdownMenuContent>
         </DropdownMenu>
 
+        {/* Kata "contoh" hanya jujur saat papan memang sedang memakai data
+            contoh (muat database gagal/belum selesai). Begitu kartu datang
+            dari database, menyebutnya contoh itu salah — apalagi saat live
+            di depan owner (diubah 2026-12-03 atas delegasi pemilik). */}
         <p className="ml-auto text-xs text-muted-foreground tabular-nums">
           {filterAktif
             ? `Menampilkan ${tampil} dari ${semua.length} kartu`
-            : `${stages.length} tahap • ${semua.length} kartu contoh`}
+            : `${stages.length} tahap • ${semua.length} kartu${sumberTermuat === sumber ? '' : ' contoh'}`}
         </p>
       </div>
 
@@ -1053,6 +1250,8 @@ export default function PapanFulfillment({
                       variant="ghost"
                       size="sm"
                       className="w-full justify-start border border-dashed text-muted-foreground"
+                      disabled={!serverSiap}
+                      title={serverSiap ? undefined : alasanPersistNonaktif}
                       onClick={() => {
                         setGeserMorph(false);
                         setFormTerbuka(true);
@@ -1091,7 +1290,7 @@ export default function PapanFulfillment({
                         buktiTahap,
                         kedatangan,
                         temuanTertutup,
-                        barisHpp: barisContohHpp,
+                        hppLive,
                       }}
                     />
                   ))}
@@ -1122,12 +1321,12 @@ export default function PapanFulfillment({
         buktiTahap={buktiTahap}
         buktiReceive={buktiReceive}
         kedatangan={kedatangan}
-        renderHpp={(p) => <SeksiHppPrice {...p} barisHpp={barisContohHpp} />}
+        renderHpp={(p) => <SeksiHppPrice {...p} />}
         kembalikan={kembalikan}
         disetujuiCutting={disetujuiCutting}
         sudahLewat={sudahLewat}
         temuanTertutup={temuanTertutup}
-        barisHpp={barisContohHpp}
+        hppLive={hppLive}
         aksi={aksi}
         onTutup={() => {
           setTerbukaId(null);
@@ -1137,6 +1336,9 @@ export default function PapanFulfillment({
         petaVendor={petaVendor}
         namaPengirim={namaPengirim ?? undefined}
         geserMasuk={geserMorph}
+        persistNonaktif={
+          kartuTerbuka && !bolehPersist(kartuTerbuka.id) ? alasanPersistNonaktif : null
+        }
       />
 
       <FormProduksiBaru
