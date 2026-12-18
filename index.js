@@ -87,7 +87,9 @@ function createApp(options = {}) {
     '/modul/hpp-harga-jual',
     '/modul/barang-datang',
     '/modul/bom-hpp',
-    '/modul/approval-transactions'
+    '/modul/approval-transactions',
+    '/modul/balancing-raw-material',
+    '/modul/raw-material-dashboard'
   ]);
 
 

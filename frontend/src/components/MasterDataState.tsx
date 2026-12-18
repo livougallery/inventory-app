@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { RefreshCw, TriangleAlert } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 
@@ -9,12 +10,6 @@ interface MasterDataStateProps {
   children: ReactNode;
 }
 
-/**
- * State async bersama tujuh tabel Master Data.
- *
- * Loading berbentuk skeleton tabel, error bisa dicoba lagi, dan tidak ada
- * data contoh yang menyelinap saat sumber database gagal.
- */
 export default function MasterDataState({
   loading,
   error,
@@ -23,16 +18,16 @@ export default function MasterDataState({
 }: MasterDataStateProps) {
   if (loading) {
     return (
-      <div role="status" aria-label="Memuat data" className="space-y-4">
-        <div className="flex flex-wrap gap-2">
-          <Skeleton className="h-9 w-64 max-w-full" />
-          <Skeleton className="h-9 w-24" />
-          <Skeleton className="h-9 w-24" />
+      <div className="space-y-3 py-2">
+        <div className="flex items-center justify-between gap-2">
+          <Skeleton className="h-9 w-64" />
+          <Skeleton className="h-9 w-28" />
         </div>
-        <div className="space-y-2 rounded-md border p-3">
-          {Array.from({ length: 8 }, (_, index) => (
-            <Skeleton key={index} className="h-9 w-full" />
-          ))}
+        <div className="rounded-xl border border-border bg-card p-4 space-y-2.5">
+          <Skeleton className="h-8 w-full" />
+          <Skeleton className="h-10 w-full" />
+          <Skeleton className="h-10 w-full" />
+          <Skeleton className="h-10 w-full" />
         </div>
       </div>
     );
@@ -40,14 +35,14 @@ export default function MasterDataState({
 
   if (error) {
     return (
-      <div
-        role="status"
-        className="flex flex-col items-start gap-3 rounded-md border bg-muted/40 px-4 py-6"
-      >
-        <p className="text-sm text-muted-foreground">
-          Data belum bisa dimuat. Cek koneksi ke server, lalu coba lagi.
-        </p>
+      <div className="rounded-xl border border-destructive/30 bg-destructive/5 p-6 text-center space-y-3">
+        <TriangleAlert className="mx-auto h-6 w-6 text-destructive" />
+        <div>
+          <p className="text-sm font-semibold text-foreground">Gagal memuat data</p>
+          <p className="mt-1 text-xs text-muted-foreground">{error}</p>
+        </div>
         <Button type="button" variant="outline" size="sm" onClick={onRetry}>
+          <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
           Coba lagi
         </Button>
       </div>

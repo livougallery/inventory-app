@@ -139,6 +139,16 @@ export default function PopupApproval({
             {kartu.noPo && <DetailField label="No. PO" value={kartu.noPo} mono />}
             {kartu.tglPo && <DetailField label="Tgl PO" value={formatTanggalPo(kartu.tglPo)} />}
 
+            {kartu.qty !== undefined && kartu.qty > 0 && (
+              <DetailField label="Qty" value={kartu.qty.toLocaleString('id-ID')} />
+            )}
+            {kartu.pricePerQty !== undefined && kartu.pricePerQty > 0 && (
+              <DetailField
+                label="Price / Qty (IDR)"
+                value={`Rp ${kartu.pricePerQty.toLocaleString('id-ID')}`}
+              />
+            )}
+
             <DetailField
               label="Amount (IDR)"
               value={`Rp ${kartu.amount.toLocaleString('id-ID')}`}

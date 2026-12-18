@@ -8,6 +8,8 @@ import Whitelabel from './pages/Whitelabel';
 import ProductionFulfillment from './pages/ProductionFulfillment';
 import PapanProduksi from './pages/production-fulfillment/PapanProduksi';
 import ApprovalTransactions from './pages/ApprovalTransactions';
+import RawMaterialDashboard from './pages/RawMaterialDashboard';
+import BalancingRawMaterial from './pages/BalancingRawMaterial';
 import HppPratinjau from './pages/HppPratinjau';
 import HppHargaJual from './pages/HppHargaJual';
 import BarangDatang from './pages/BarangDatang';
@@ -35,8 +37,8 @@ function App() {
           (tests/spaRoutes.test.js) tetap sinkron. */}
       <Route path="/stok-material" element={<Navigate to="/modul/material" replace />} />
       <Route path="/master-data" element={<Navigate to="/modul/material" replace />} />
-      <Route path="/pembelian-material" element={<Navigate to="/modul/material-fulfillment" replace />} />
-      <Route path="/purchase-orders" element={<Navigate to="/modul/material-fulfillment" replace />} />
+      <Route path="/pembelian-material" element={<Navigate to="/modul/approval-transactions" replace />} />
+      <Route path="/purchase-orders" element={<Navigate to="/modul/approval-transactions" replace />} />
       <Route path="/products" element={<Navigate to="/modul/product" replace />} />
       <Route path="/production-batches" element={<Navigate to="/modul/production-fulfillment" replace />} />
       <Route path="/bom" element={<Navigate to="/modul/bom-hpp" replace />} />
@@ -84,6 +86,16 @@ function App() {
       <Route path="/modul/approval-transactions" element={
         <Shell>
           <ApprovalTransactions />
+        </Shell>
+      } />
+      <Route path="/modul/balancing-raw-material" element={
+        <Shell>
+          <BalancingRawMaterial />
+        </Shell>
+      } />
+      <Route path="/modul/raw-material-dashboard" element={
+        <Shell>
+          <RawMaterialDashboard />
         </Shell>
       } />
       {/* Tabel 40 kolomnya, tetap di Master Data. URL-nya baru dan terpisah,

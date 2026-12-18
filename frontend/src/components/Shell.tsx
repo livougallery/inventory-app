@@ -17,6 +17,8 @@ import {
   ClipboardList,
   ClipboardCheck,
   TrendingUp,
+  Scale,
+  Boxes,
 } from 'lucide-react';
 import { Separator } from '@/components/ui/separator';
 import { Button } from '@/components/ui/button';
@@ -113,6 +115,12 @@ const papanProgress: NavItem[] = [
     icon: ClipboardCheck,
     section: 'Progress',
   },
+  {
+    path: '/modul/balancing-raw-material',
+    label: 'Balancing Raw Material',
+    icon: Scale,
+    section: 'Progress',
+  },
 ];
 
 /**
@@ -131,6 +139,12 @@ const menuReport: NavItem[] = [
     // Master Data, dan dua ikon yang sama membuat barisnya sulit dibedakan
     // saat sidebar dipindai cepat.
     icon: TrendingUp,
+    section: 'Report',
+  },
+  {
+    path: '/modul/raw-material-dashboard',
+    label: 'Monitoring Raw Material',
+    icon: Boxes,
     section: 'Report',
   },
 ];

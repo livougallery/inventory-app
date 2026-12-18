@@ -4,6 +4,7 @@ import {
   KARTU_APPROVAL_CONTOH,
   buatKartuApproval,
   cariApprovalUntukKartu,
+  hitungAmountApproval,
   inisialApproval,
   prefillApprovalDariKartu,
   progressStageApproval,
@@ -265,4 +266,52 @@ test('buatKartuApproval persists Material PO fields, deduplicates multiple workc
   assert.equal(masterRows[0].workcode, 'PDFF_CSC-TOP-17_B-00_PRDN, PDFF_CSC-TOP-09_B-00_PRDN');
   assert.equal(masterRows[0].financeValidation, '2026-11-12');
   assert.equal(masterRows[0].lokasi, 'Livou HQ Office');
+});
+
+test('hitungAmountApproval & prefillApprovalDariKartu menghitung Amount otomatis dari Qty x Price / Qty', () => {
+  assert.equal(hitungAmountApproval(96, 85000), 8160000);
+  assert.equal(hitungAmountApproval(0, 85000), 0);
+  assert.equal(hitungAmountApproval(96, -1000), 0);
+
+  const prefill = prefillApprovalDariKartu(
+    {
+      id: 'p-07',
+      productName: 'Livia Blouse',
+      workcode: 'PDFF_CSC-BLS-05_B-01_PRDN',
+      kategoriVendor: 'Inhouse',
+      namaVendor: 'Livou',
+      pic: 'Jan Chun Siong',
+      detail: {
+        warna: [
+          {
+            pcs: [
+              { qty: 24 },
+              { qty: 24 },
+              { qty: 24 },
+              { qty: 24 },
+            ],
+          },
+        ],
+        ongkosJahit: 45000,
+      },
+    },
+    'production'
+  );
+
+  assert.equal(prefill.qty, 96);
+  assert.equal(prefill.pricePerQty, 45000);
+  assert.equal(prefill.amount, 4320000);
+
+  const kartu = buatKartuApproval(
+    {
+      ...prefill,
+      qty: 96,
+      pricePerQty: 50000,
+      amount: 0,
+    },
+    'apr-qty-test'
+  );
+  assert.equal(kartu.qty, 96);
+  assert.equal(kartu.pricePerQty, 50000);
+  assert.equal(kartu.amount, 4800000);
 });

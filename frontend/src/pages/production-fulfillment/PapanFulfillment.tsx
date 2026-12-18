@@ -852,7 +852,7 @@ export default function PapanFulfillment({
         // secara khusus. Pemanggilnyalah yang tahu kolom mana yang dia ubah —
         // lihat pemanggilan di `PopupKartu.tsx`, yang selalu memasangkan nama
         // kolom dengan jenis nilainya.
-        const peta = isi as Record<string, string | number | boolean | undefined>;
+        const peta = isi as Record<string, unknown>;
         if (nilai === undefined) delete peta[kolom];
         else peta[kolom] = nilai;
         return { ...lama, [k.id]: isi };

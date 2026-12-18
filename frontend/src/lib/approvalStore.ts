@@ -98,6 +98,8 @@ export interface KartuApproval {
   jenisMaterial?: string;
   item: string;
   vendor: string;
+  qty?: number;
+  pricePerQty?: number;
   amount: number;
   paymentType: string;
   notes: string;
@@ -136,6 +138,8 @@ export interface InputApprovalBaru {
   jenisMaterial?: string;
   item: string;
   vendor: string;
+  qty?: number;
+  pricePerQty?: number;
   amount: number;
   paymentType: string;
   notes: string;
@@ -158,12 +162,22 @@ export interface KartuSumberPrefill {
   kategoriVendor: string;
   namaVendor: string;
   pic: string;
+  detail?: {
+    warna?: readonly { pcs: readonly { qty: number }[] }[];
+    ongkosJahit?: number | { perPcs: number };
+  };
   tahapAkhir?: {
     dateInvoiceProduct?: string;
     flowTransaction?: string;
     totalPaymentProduct?: number;
     datePaymentProduct?: string;
   };
+}
+
+export function hitungAmountApproval(qty: number, pricePerQty: number): number {
+  if (!Number.isFinite(qty) || !Number.isFinite(pricePerQty)) return 0;
+  if (qty <= 0 || pricePerQty <= 0) return 0;
+  return Math.round(qty * pricePerQty);
 }
 
 export interface RingkasanDatangApproval {
@@ -246,6 +260,32 @@ export function prefillApprovalDariKartu(
       ? 'CHINA'
       : 'INHOUSE';
 
+  const totalPcsKartu = (kartu.detail?.warna ?? []).reduce(
+    (sum, w) => sum + w.pcs.reduce((s, u) => s + (Number.isFinite(u.qty) && u.qty > 0 ? u.qty : 0), 0),
+    0
+  );
+  const qtyPrefill = totalPcsKartu > 0 ? totalPcsKartu : undefined;
+  const totalPayment = tahap.totalPaymentProduct ?? 0;
+  const rawOngkos = kartu.detail?.ongkosJahit;
+  const ongkosPerPcs =
+    typeof rawOngkos === 'number'
+      ? rawOngkos
+      : rawOngkos && typeof rawOngkos === 'object'
+        ? rawOngkos.perPcs
+        : 0;
+  const pricePerQtyPrefill =
+    totalPayment > 0 && qtyPrefill && qtyPrefill > 0
+      ? Math.round(totalPayment / qtyPrefill)
+      : ongkosPerPcs > 0
+        ? Math.round(ongkosPerPcs)
+        : undefined;
+  const amountPrefill =
+    totalPayment > 0
+      ? Math.round(totalPayment)
+      : qtyPrefill && pricePerQtyPrefill
+        ? hitungAmountApproval(qtyPrefill, pricePerQtyPrefill)
+        : 0;
+
   return {
     judul: kartu.productName,
     tanggal: tahap.dateInvoiceProduct || todayIsoApproval(now),
@@ -255,7 +295,9 @@ export function prefillApprovalDariKartu(
     subCategory,
     item: kartu.productName,
     vendor: kartu.namaVendor,
-    amount: tahap.totalPaymentProduct ?? 0,
+    qty: qtyPrefill,
+    pricePerQty: pricePerQtyPrefill,
+    amount: amountPrefill,
     paymentType: mapFlowKePaymentType(tahap.flowTransaction),
     notes: `Pembayaran Invoice Product untuk ${kartu.productName} • Workcode ${kartu.workcode}`,
     pic: kartu.pic || 'Siong',
@@ -295,6 +337,21 @@ export function buatKartuApproval(
   const sumberFinal: SumberApproval =
     input.sumber ?? (input.mainCategory.toUpperCase() === 'MATERIAL' ? 'material' : 'umum');
 
+  const qtyBersih =
+    typeof input.qty === 'number' && Number.isFinite(input.qty) && input.qty > 0
+      ? Math.round(input.qty * 100) / 100
+      : undefined;
+  const pricePerQtyBersih =
+    typeof input.pricePerQty === 'number' && Number.isFinite(input.pricePerQty) && input.pricePerQty > 0
+      ? Math.round(input.pricePerQty)
+      : undefined;
+  const amountTerhitung =
+    qtyBersih !== undefined && pricePerQtyBersih !== undefined
+      ? hitungAmountApproval(qtyBersih, pricePerQtyBersih)
+      : Number.isFinite(input.amount) && input.amount > 0
+        ? Math.round(input.amount)
+        : 0;
+
   return {
     id: idBaru ?? `apr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     stage: 'review-approval',
@@ -307,7 +364,9 @@ export function buatKartuApproval(
     jenisMaterial: input.jenisMaterial?.trim() || undefined,
     item: input.item?.trim() || '-',
     vendor: input.vendor.trim(),
-    amount: Number.isFinite(input.amount) && input.amount > 0 ? Math.round(input.amount) : 0,
+    qty: qtyBersih,
+    pricePerQty: pricePerQtyBersih,
+    amount: amountTerhitung,
     paymentType: input.paymentType || 'Transfer',
     notes: input.notes?.trim() ?? '',
     pic: input.pic?.trim() || 'Siong',

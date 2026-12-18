@@ -29,12 +29,71 @@ import type {
   BahanTerkunci,
   BerkasBukti,
 } from '../pages/production-fulfillment/data-kanban';
-import { itemPoKosong } from '../pages/material-fulfillment/data-po';
-import type {
-  BarisItem,
-  KartuPo,
-  MasterMaterial,
-} from '../pages/material-fulfillment/data-po';
+import type { MasterMaterial as BaseMasterMaterial } from '@/lib/materialCatalog';
+
+export interface MasterMaterial extends BaseMasterMaterial {
+  jenis?: string;
+  variants?: { id: number; nama_varian: string }[];
+}
+
+export interface PesanDiskusi {
+  id: string;
+  tipe: 'pesan' | 'breaker';
+  pengirim?: string;
+  teks: string;
+  waktu: string;
+  tanggal: string;
+}
+
+export interface BarisItem {
+  id?: string;
+  key: number;
+  materialId: number | null;
+  materialVariantId?: number | null;
+  kode: string;
+  nama: string;
+  varian: string;
+  satuan: string;
+  qty: number;
+  harga: number;
+  fotoFileId?: number | string | null;
+  foto: string | null;
+  datang?: boolean;
+  arrivedAt?: string | null;
+  stockBatchId?: number | string | null;
+}
+
+export interface KartuPo {
+  id: string;
+  stage: string;
+  noPo: string;
+  vendorId?: number | null;
+  vendor: string;
+  kategori: string;
+  jenis: string;
+  workcodes: string[];
+  tglPo: string;
+  pic: string;
+  inisial: string;
+  catatan: string;
+  items: BarisItem[];
+  diskusi?: PesanDiskusi[];
+  fotoNotaFileId?: number | string | null;
+  fotoNota: string | null;
+  buktiBayarFileId?: number | string | null;
+  buktiBayar: string | null;
+}
+
+function itemPoKosong(it: BarisItem): boolean {
+  return (
+    it.materialId === null &&
+    it.kode.trim() === '' &&
+    it.nama.trim() === '' &&
+    it.varian.trim() === '' &&
+    it.qty === 0 &&
+    it.harga === 0
+  );
+}
 
 export class LiveSemuaError extends Error {
   status: number;

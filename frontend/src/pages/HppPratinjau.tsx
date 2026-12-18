@@ -6,6 +6,7 @@ import type { BarisHpp } from '@/lib/masterData';
 import { useMasterData } from '@/lib/useMasterData';
 
 export type { BarisHpp } from '@/lib/masterData';
+export const barisContoh: BarisHpp[] = [];
 
 // Nama berkas tetap HppPratinjau.tsx karena HPP.tsx adalah halaman lain dan
 // filesystem Windows tidak membedakan huruf besar-kecil.

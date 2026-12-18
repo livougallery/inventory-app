@@ -7,6 +7,7 @@ import {
   OPSI_PAYMENT_TYPE,
   OPSI_SUB_CATEGORY,
   OPSI_TYPE,
+  hitungAmountApproval,
   todayIsoApproval,
   type InputApprovalBaru,
   type KartuApproval,
@@ -86,9 +87,19 @@ export default function FormApprovalBaru({
   const [item, setItem] = useState(nilaiAwal?.item || '');
   const [vendor, setVendor] = useState(nilaiAwal?.vendor || '');
   const [pic, setPic] = useState(nilaiAwal?.pic || picOptions[0] || 'Jan Chun Siong');
-  const [amountStr, setAmountStr] = useState(
-    nilaiAwal?.amount && nilaiAwal.amount > 0 ? String(nilaiAwal.amount) : ''
-  );
+  const [qtyStr, setQtyStr] = useState(() => {
+    if (nilaiAwal?.qty && nilaiAwal.qty > 0) return String(nilaiAwal.qty);
+    if (nilaiAwal?.amount && nilaiAwal.amount > 0) return '1';
+    return '';
+  });
+  const [pricePerQtyStr, setPricePerQtyStr] = useState(() => {
+    if (nilaiAwal?.pricePerQty && nilaiAwal.pricePerQty > 0) return String(nilaiAwal.pricePerQty);
+    if (nilaiAwal?.amount && nilaiAwal.amount > 0) {
+      const q = nilaiAwal.qty && nilaiAwal.qty > 0 ? nilaiAwal.qty : 1;
+      return String(Math.round(nilaiAwal.amount / q));
+    }
+    return '';
+  });
   const [paymentType, setPaymentType] = useState(nilaiAwal?.paymentType || 'Transfer');
   const [notes, setNotes] = useState(nilaiAwal?.notes || '');
   const [invoiceName, setInvoiceName] = useState<string | null>(nilaiAwal?.invoiceName ?? null);
@@ -162,10 +173,11 @@ export default function FormApprovalBaru({
     setWorkcodeBaru('');
   }
 
-  const effectiveAmount =
-    isMaterial && ringkasanNota.grandTotal > 0
-      ? ringkasanNota.grandTotal
-      : Number(amountStr.replace(/[^\d]/g, ''));
+  const qtyAngka = qtyStr.trim() === '' ? 0 : Number(qtyStr);
+  const pricePerQtyAngka = pricePerQtyStr.trim() === '' ? 0 : Number(pricePerQtyStr);
+  const amountDariQtyHarga = hitungAmountApproval(qtyAngka, pricePerQtyAngka);
+
+  const effectiveAmount = isMaterial ? ringkasanNota.grandTotal : amountDariQtyHarga;
 
   function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -196,10 +208,13 @@ export default function FormApprovalBaru({
         harga: b.harga,
         datang: false,
       }));
+    } else if (!Number.isFinite(qtyAngka) || qtyAngka <= 0 || !Number.isFinite(pricePerQtyAngka) || pricePerQtyAngka <= 0) {
+      setError('Qty dan Price / Qty wajib diisi lebih dari 0 agar Amount (IDR) terhitung otomatis.');
+      return;
     }
 
     if (!Number.isFinite(effectiveAmount) || effectiveAmount <= 0) {
-      setError('Amount (IDR) wajib diisi lebih dari 0.');
+      setError('Amount (IDR) wajib lebih dari 0.');
       return;
     }
 
@@ -224,6 +239,8 @@ export default function FormApprovalBaru({
       jenisMaterial: isMaterial ? jenisMaterial || undefined : undefined,
       item: itemFinal,
       vendor: cleanedVendor,
+      qty: isMaterial ? undefined : qtyAngka,
+      pricePerQty: isMaterial ? undefined : Math.round(pricePerQtyAngka),
       amount: effectiveAmount,
       paymentType,
       notes: notes.trim(),
@@ -253,7 +270,44 @@ export default function FormApprovalBaru({
       </div>
 
       <div className="grid gap-4 sm:grid-cols-2">
-        {/* Row 1: Date | Type */}
+        {/* Row 1: No. PO (Auto-generate) | Tgl PO (Today, editable backdate) */}
+        <div className="space-y-1.5">
+          <div className="flex min-h-5 items-center justify-between gap-2">
+            <label htmlFor="apr-nopo" className="text-xs font-medium text-muted-foreground">
+              No. PO
+            </label>
+            <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] leading-none font-medium text-muted-foreground">
+              Auto-generate
+            </span>
+          </div>
+          <input
+            id="apr-nopo"
+            type="text"
+            value={noPo}
+            readOnly
+            className={cn(PILL_CONTROL, 'bg-muted/40 font-medium tabular-nums text-foreground')}
+          />
+        </div>
+
+        <div className="space-y-1.5">
+          <div className="flex min-h-5 items-center justify-between gap-2">
+            <label htmlFor="apr-tgl-po" className="text-xs font-medium text-muted-foreground">
+              Tgl PO
+            </label>
+            <span className="text-[10px] leading-none text-muted-foreground">
+              Otomatis hari ini • bisa backdate
+            </span>
+          </div>
+          <input
+            id="apr-tgl-po"
+            type="date"
+            value={tglPoIso}
+            onChange={(e) => setTglPoIso(e.target.value)}
+            className={cn(PILL_CONTROL, 'tabular-nums')}
+          />
+        </div>
+
+        {/* Row 2: Date | Type */}
         <div className="space-y-1.5">
           <label htmlFor="apr-date" className="block text-xs font-medium text-muted-foreground">
             Date
@@ -288,7 +342,7 @@ export default function FormApprovalBaru({
           </div>
         </div>
 
-        {/* Row 2: Division | Main category */}
+        {/* Row 3: Division | Main category */}
         <div className="space-y-1.5">
           <label htmlFor="apr-division" className="block text-xs font-medium text-muted-foreground">
             Division
@@ -329,43 +383,6 @@ export default function FormApprovalBaru({
             </select>
             <ChevronDown className="pointer-events-none absolute top-1/2 right-3.5 size-4 -translate-y-1/2 text-muted-foreground" />
           </div>
-        </div>
-
-        {/* No. PO (Auto-generate) & Tgl PO (Today, editable backdate) */}
-        <div className="space-y-1.5">
-          <div className="flex items-center justify-between">
-            <label htmlFor="apr-nopo" className="text-xs font-medium text-muted-foreground">
-              No. PO
-            </label>
-            <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
-              Auto-generate
-            </span>
-          </div>
-          <input
-            id="apr-nopo"
-            type="text"
-            value={noPo}
-            readOnly
-            className={cn(PILL_CONTROL, 'bg-muted/40 font-medium tabular-nums text-foreground')}
-          />
-        </div>
-
-        <div className="space-y-1.5">
-          <div className="flex items-center justify-between">
-            <label htmlFor="apr-tgl-po" className="text-xs font-medium text-muted-foreground">
-              Tgl PO
-            </label>
-            <span className="text-[10px] text-muted-foreground">
-              Otomatis hari ini • bisa backdate
-            </span>
-          </div>
-          <input
-            id="apr-tgl-po"
-            type="date"
-            value={tglPoIso}
-            onChange={(e) => setTglPoIso(e.target.value)}
-            className={cn(PILL_CONTROL, 'tabular-nums')}
-          />
         </div>
 
         {/* Row 3: Sub category | Item or Jenis Material */}
@@ -428,8 +445,8 @@ export default function FormApprovalBaru({
           </div>
         )}
 
-        {/* Row 4: Vendor | Amount (IDR) */}
-        <div className="space-y-1.5">
+        {/* Row 4: Vendor (+ Amount untuk Material) */}
+        <div className={cn('space-y-1.5', !isMaterial && 'sm:col-span-2')}>
           <label htmlFor="apr-vendor" className="block text-xs font-medium text-muted-foreground">
             Vendor
           </label>
@@ -462,36 +479,84 @@ export default function FormApprovalBaru({
           )}
         </div>
 
-        <div className="space-y-1.5">
-          <div className="flex items-center justify-between">
-            <label htmlFor="apr-amount" className="text-xs font-medium text-muted-foreground">
-              Amount (IDR)
-            </label>
-            {isMaterial && ringkasanNota.grandTotal > 0 && (
+        {/* Qty × Price / Qty = Amount (IDR) */}
+        {isMaterial ? (
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="apr-amount" className="text-xs font-medium text-muted-foreground">
+                Amount (IDR)
+              </label>
               <span className="text-[10px] text-muted-foreground">Otomatis dari 1 Nota</span>
-            )}
+            </div>
+            <input
+              id="apr-amount"
+              type="text"
+              readOnly
+              value={effectiveAmount > 0 ? `Rp ${effectiveAmount.toLocaleString('id-ID')}` : 'Rp 0'}
+              aria-label="Amount (IDR)"
+              className={cn(
+                PILL_CONTROL,
+                'bg-muted/40 font-semibold tabular-nums text-foreground'
+              )}
+            />
           </div>
-          <input
-            id="apr-amount"
-            type="number"
-            min={0}
-            step={1}
-            inputMode="numeric"
-            value={
-              isMaterial && ringkasanNota.grandTotal > 0
-                ? String(ringkasanNota.grandTotal)
-                : amountStr
-            }
-            readOnly={isMaterial && ringkasanNota.grandTotal > 0}
-            onChange={(e) => setAmountStr(e.target.value)}
-            placeholder="0"
-            className={cn(
-              PILL_CONTROL,
-              'tabular-nums',
-              isMaterial && ringkasanNota.grandTotal > 0 && 'bg-muted/40 font-semibold'
-            )}
-          />
-        </div>
+        ) : (
+          <div className="grid gap-4 sm:col-span-2 sm:grid-cols-3">
+            <div className="space-y-1.5">
+              <label htmlFor="apr-qty" className="block text-xs font-medium text-muted-foreground">
+                Qty
+              </label>
+              <input
+                id="apr-qty"
+                type="number"
+                min={0}
+                step="any"
+                inputMode="decimal"
+                value={qtyStr}
+                onChange={(e) => setQtyStr(e.target.value)}
+                placeholder="0"
+                className={cn(PILL_CONTROL, 'tabular-nums')}
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="apr-price-per-qty" className="block text-xs font-medium text-muted-foreground">
+                Price / Qty (IDR)
+              </label>
+              <input
+                id="apr-price-per-qty"
+                type="number"
+                min={0}
+                step={1}
+                inputMode="numeric"
+                value={pricePerQtyStr}
+                onChange={(e) => setPricePerQtyStr(e.target.value)}
+                placeholder="0"
+                className={cn(PILL_CONTROL, 'tabular-nums')}
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-1.5">
+                <label htmlFor="apr-amount" className="text-xs font-medium text-muted-foreground">
+                  Amount (IDR)
+                </label>
+                <span className="text-[10px] text-muted-foreground">Qty × Price</span>
+              </div>
+              <input
+                id="apr-amount"
+                type="text"
+                readOnly
+                value={effectiveAmount > 0 ? `Rp ${effectiveAmount.toLocaleString('id-ID')}` : 'Rp 0'}
+                aria-label="Amount (IDR)"
+                className={cn(
+                  PILL_CONTROL,
+                  'bg-muted/40 font-semibold tabular-nums text-foreground'
+                )}
+              />
+            </div>
+          </div>
+        )}
 
         {/* Row 5: Payment type | PIC */}
         <div className="space-y-1.5">
