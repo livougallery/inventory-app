@@ -1,0 +1,9 @@
+{
+  "install": "npm ci --no-audit --no-fund && npm --prefix frontend ci --include=dev --no-audit --no-fund && npm run build:frontend",
+  "terminals": [
+    {
+      "name": "inventory-app",
+      "command": "npm start"
+    }
+  ]
+}
