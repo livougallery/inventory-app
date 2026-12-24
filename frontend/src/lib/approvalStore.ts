@@ -1,4 +1,12 @@
 import { useSyncExternalStore } from 'react';
+import { catatAktivitas, type ActivityFieldChange } from './activityLogStore';
+import {
+  fetchOperasionalGet,
+  fetchOperasionalMutate,
+  getStatusSinkronisasiGlobal,
+  subscribeStatusSinkronisasi,
+  type StatusSinkronisasi,
+} from './supabaseSync';
 
 export type StageApprovalId =
   | 'review-approval'
@@ -67,9 +75,100 @@ export const OPSI_SUB_CATEGORY = [
 ] as const;
 export const OPSI_PAYMENT_TYPE = [
   'Transfer',
+  'Saldo Shopee',
   'Reimbursement',
+  'Deposit Cash',
+  'Saldo Lalamove',
   'Virtual Account',
   'Cash',
+] as const;
+
+export type FlowTransaksiId =
+  | 'livou_transfer'
+  | 'saldo_shopee'
+  | 'reimbursement'
+  | 'deposit_cash'
+  | 'saldo_lalamove';
+
+export interface FlowTransaksiMeta {
+  id: FlowTransaksiId;
+  label: string;
+  shortLabel: string;
+  defaultPaymentType: string;
+  steps: readonly StageApprovalId[];
+  skippedLabels: readonly string[];
+  shortDesc: string;
+  badgeClass: string;
+}
+
+export const FLOW_TRANSAKSI_APPROVAL: readonly FlowTransaksiMeta[] = [
+  {
+    id: 'livou_transfer',
+    label: 'Livou Transfer',
+    shortLabel: 'Transfer',
+    defaultPaymentType: 'Transfer',
+    steps: [
+      'review-approval',
+      'awaiting-payment',
+      'receive-confirmation',
+      'data-verification-validation',
+    ],
+    skippedLabels: [],
+    shortDesc: 'Alur lengkap 4 tahap: Review → Bayar → Terima → Validasi.',
+    badgeClass: 'bg-sky-50 text-sky-700 border-sky-200',
+  },
+  {
+    id: 'saldo_shopee',
+    label: 'Saldo Shopee (CO Shopee)',
+    shortLabel: 'Saldo Shopee',
+    defaultPaymentType: 'Saldo Shopee',
+    steps: [
+      'review-approval',
+      'receive-confirmation',
+      'data-verification-validation',
+    ],
+    skippedLabels: ['Awaiting Payment'],
+    shortDesc: 'Sudah dibayar saat CO Shopee — melewati Awaiting Payment.',
+    badgeClass: 'bg-orange-50 text-orange-700 border-orange-200',
+  },
+  {
+    id: 'reimbursement',
+    label: 'Reimbursement',
+    shortLabel: 'Reimburse',
+    defaultPaymentType: 'Reimbursement',
+    steps: [
+      'review-approval',
+      'awaiting-payment',
+      'data-verification-validation',
+    ],
+    skippedLabels: ['Receive Confirmation'],
+    shortDesc: 'Penggantian dana — langsung dari Bayar ke Validasi Finance.',
+    badgeClass: 'bg-violet-50 text-violet-700 border-violet-200',
+  },
+  {
+    id: 'deposit_cash',
+    label: 'Deposit Cash / Kas Kecil',
+    shortLabel: 'Deposit Cash',
+    defaultPaymentType: 'Deposit Cash',
+    steps: [
+      'review-approval',
+      'receive-confirmation',
+      'data-verification-validation',
+    ],
+    skippedLabels: ['Awaiting Payment'],
+    shortDesc: 'Potong deposit / kas kecil — melewati Awaiting Payment.',
+    badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+  },
+  {
+    id: 'saldo_lalamove',
+    label: 'Saldo Lalamove / Kurir',
+    shortLabel: 'Lalamove',
+    defaultPaymentType: 'Saldo Lalamove',
+    steps: ['review-approval', 'data-verification-validation'],
+    skippedLabels: ['Awaiting Payment', 'Receive Confirmation'],
+    shortDesc: 'Top-up/ongkir saldo kurir — langsung Review ke Validasi.',
+    badgeClass: 'bg-amber-50 text-amber-800 border-amber-200',
+  },
 ] as const;
 
 export type SumberApproval = 'production' | 'whitelabel' | 'material' | 'umum';
@@ -102,6 +201,8 @@ export interface KartuApproval {
   pricePerQty?: number;
   amount: number;
   paymentType: string;
+  /** Alur transaksi yang menentukan tahapan approval yang dilewati. */
+  flowTransaksi?: FlowTransaksiId;
   notes: string;
   pic: string;
   invoiceName: string | null;
@@ -142,6 +243,7 @@ export interface InputApprovalBaru {
   pricePerQty?: number;
   amount: number;
   paymentType: string;
+  flowTransaksi?: FlowTransaksiId;
   notes: string;
   pic?: string;
   invoiceName?: string | null;
@@ -217,6 +319,76 @@ export function stageBerikutnyaApproval(stage: StageApprovalId): StageApprovalId
   return STAGE_APPROVAL[idx + 1].id;
 }
 
+export function inferFlowDariPaymentType(
+  paymentType?: string,
+  existing?: FlowTransaksiId
+): FlowTransaksiId {
+  if (existing && FLOW_TRANSAKSI_APPROVAL.some((f) => f.id === existing)) {
+    return existing;
+  }
+  const p = (paymentType ?? '').trim().toLowerCase();
+  if (p.includes('shopee')) return 'saldo_shopee';
+  if (p.includes('lalamove')) return 'saldo_lalamove';
+  if (p.includes('reimburse')) return 'reimbursement';
+  if (p.includes('deposit') || p === 'cash' || p.includes('kas kecil')) return 'deposit_cash';
+  return 'livou_transfer';
+}
+
+export function flowMetaApproval(flow?: FlowTransaksiId): FlowTransaksiMeta {
+  return (
+    FLOW_TRANSAKSI_APPROVAL.find((f) => f.id === (flow ?? 'livou_transfer')) ??
+    FLOW_TRANSAKSI_APPROVAL[0]
+  );
+}
+
+export function stagesUntukFlow(flow?: FlowTransaksiId): readonly StageApprovalId[] {
+  return flowMetaApproval(flow).steps;
+}
+
+export function stageBerikutnyaUntukKartu(
+  stage: StageApprovalId,
+  flow?: FlowTransaksiId
+): StageApprovalId | null {
+  const steps = stagesUntukFlow(flow);
+  const idx = steps.indexOf(stage);
+  if (idx >= 0) {
+    return idx < steps.length - 1 ? steps[idx + 1] : null;
+  }
+  // Fallback bila kartu lama berada di tahap yang dilewati flow barunya
+  const allOrder = STAGE_APPROVAL.map((s) => s.id);
+  const curGlobalIdx = allOrder.indexOf(stage);
+  return steps.find((s) => allOrder.indexOf(s) > curGlobalIdx) ?? null;
+}
+
+export function aksiLabelUntukKartu(
+  stage: StageApprovalId,
+  flow?: FlowTransaksiId
+): string {
+  const next = stageBerikutnyaUntukKartu(stage, flow);
+  if (!next) return 'Validasi & Selesaikan';
+  const nextLabel = stageMetaApproval(next).label;
+  switch (stage) {
+    case 'review-approval':
+      return `Approve → ${nextLabel}`;
+    case 'awaiting-payment':
+      return `Konfirmasi Bayar → ${nextLabel}`;
+    case 'receive-confirmation':
+      return `Konfirmasi Terima → ${nextLabel}`;
+    default:
+      return 'Validasi & Selesaikan';
+  }
+}
+
+export function progressUntukKartu(
+  stage: StageApprovalId,
+  flow?: FlowTransaksiId
+): number {
+  const steps = stagesUntukFlow(flow);
+  const idx = steps.indexOf(stage);
+  if (idx < 0) return progressStageApproval(stage);
+  return Math.round(((idx + 1) / steps.length) * 100);
+}
+
 export function labelKategoriRingkas(kartu: KartuApproval): string {
   const bagian = [
     kartu.vendor,
@@ -240,8 +412,10 @@ function formatTitleCase(teks: string): string {
 export function mapFlowKePaymentType(flow?: string): string {
   if (!flow) return 'Transfer';
   const f = flow.toLowerCase();
+  if (f.includes('shopee')) return 'Saldo Shopee';
+  if (f.includes('lalamove')) return 'Saldo Lalamove';
   if (f.includes('reimburse')) return 'Reimbursement';
-  if (f.includes('cash')) return 'Cash';
+  if (f.includes('deposit') || f.includes('cash')) return 'Deposit Cash';
   return 'Transfer';
 }
 
@@ -299,6 +473,7 @@ export function prefillApprovalDariKartu(
     pricePerQty: pricePerQtyPrefill,
     amount: amountPrefill,
     paymentType: mapFlowKePaymentType(tahap.flowTransaction),
+    flowTransaksi: inferFlowDariPaymentType(tahap.flowTransaction),
     notes: `Pembayaran Invoice Product untuk ${kartu.productName} • Workcode ${kartu.workcode}`,
     pic: kartu.pic || 'Siong',
     invoiceName: invoiceName ?? null,
@@ -368,6 +543,7 @@ export function buatKartuApproval(
     pricePerQty: pricePerQtyBersih,
     amount: amountTerhitung,
     paymentType: input.paymentType || 'Transfer',
+    flowTransaksi: inferFlowDariPaymentType(input.paymentType, input.flowTransaksi),
     notes: input.notes?.trim() ?? '',
     pic: input.pic?.trim() || 'Siong',
     invoiceName: input.invoiceName ?? null,
@@ -483,8 +659,9 @@ export const KARTU_APPROVAL_CONTOH: KartuApproval[] = [
     item: 'Karet Pinggang',
     vendor: 'Aksesoris Jaya Abadi',
     amount: 2880000,
-    paymentType: 'Transfer',
-    notes: 'Karet dibutuhkan dua batch sekaligus.',
+    paymentType: 'Saldo Shopee',
+    flowTransaksi: 'saldo_shopee',
+    notes: 'CO aksesoris via Saldo Shopee — langsung lanjut ke Receive Confirmation.',
     pic: 'Jan Chun Siong',
     invoiceName: null,
     invoiceUrl: null,
@@ -584,8 +761,9 @@ export const KARTU_APPROVAL_CONTOH: KartuApproval[] = [
     item: 'Jasa Jahit',
     vendor: 'Percetakan Grafika',
     amount: 240000,
-    paymentType: 'Transfer',
-    notes: 'Jasa cetak label brand size S/M/L/XL.',
+    paymentType: 'Deposit Cash',
+    flowTransaksi: 'deposit_cash',
+    notes: 'Jasa cetak label brand size S/M/L/XL (Deposit Cash / Kas Kecil).',
     pic: 'Samuel Hartono',
     invoiceName: 'INV-PO-2026-0005.pdf',
     invoiceUrl: null,
@@ -685,8 +863,9 @@ export const KARTU_APPROVAL_CONTOH: KartuApproval[] = [
     item: 'Hak Kait YKK',
     vendor: 'Toko Hak Kait Nusantara',
     amount: 500000,
-    paymentType: 'Transfer',
-    notes: '',
+    paymentType: 'Reimbursement',
+    flowTransaksi: 'reimbursement',
+    notes: 'Reimbursement pembelian hak kait darurat produksi.',
     pic: 'Jan Chun Siong',
     invoiceName: 'INV-PO-2026-0008.pdf',
     invoiceUrl: null,
@@ -841,15 +1020,146 @@ function getSnapshot(): KartuApproval[] {
   return stateSnapshot;
 }
 
+function fmtRpLog(n: number | undefined): string {
+  return `Rp ${Math.round(n ?? 0).toLocaleString('id-ID')}`;
+}
+
+function stageBadgeLabelApproval(stage: StageApprovalId): string {
+  switch (stage) {
+    case 'review-approval':
+      return 'REVIEW';
+    case 'awaiting-payment':
+      return 'PAYMENT';
+    case 'receive-confirmation':
+      return 'RECEIVE';
+    case 'data-verification-validation':
+      return 'VALIDASI';
+  }
+}
+
+let sudahCobaSyncApproval = false;
+let sedangSyncApproval = false;
+
+export async function syncApprovalsFromSupabase(): Promise<boolean> {
+  if (typeof window === 'undefined' || sedangSyncApproval) return false;
+  sedangSyncApproval = true;
+  try {
+    const res = await fetchOperasionalGet<KartuApproval[]>('/approvals');
+    if (!res.ok) return false;
+    if (Array.isArray(res.data) && res.data.length > 0) {
+      persistAndNotify(res.data);
+    }
+    return true;
+  } finally {
+    sedangSyncApproval = false;
+  }
+}
+
 export function tambahApproval(input: InputApprovalBaru): KartuApproval {
   const baru = buatKartuApproval(input);
   persistAndNotify([baru, ...stateSnapshot]);
+
+  if (typeof window !== 'undefined') {
+    void fetchOperasionalMutate('POST', '/approvals', baru);
+  }
+
+  const flowMeta = flowMetaApproval(baru.flowTransaksi);
+  const fields: ActivityFieldChange[] = [];
+  if (baru.noPo) fields.push({ label: 'No. PO', after: baru.noPo });
+  if (baru.tglPo) fields.push({ label: 'Tgl PO', after: baru.tglPo });
+  fields.push({ label: 'Flow Transaksi', after: flowMeta.label });
+  if (flowMeta.skippedLabels.length > 0) {
+    fields.push({ label: 'Lewati Tahap', after: flowMeta.skippedLabels.join(', ') });
+  }
+  fields.push({ label: 'Item', after: baru.item || baru.judul });
+  fields.push({ label: 'Vendor', after: baru.vendor || '—' });
+  if (baru.qty !== undefined) fields.push({ label: 'Qty', after: `${baru.qty} pcs` });
+  if (baru.pricePerQty !== undefined) {
+    fields.push({ label: 'Price / Qty', after: fmtRpLog(baru.pricePerQty) });
+  }
+  fields.push({ label: 'Amount', after: fmtRpLog(baru.amount) });
+
+  catatAktivitas({
+    pageKey: '/modul/approval-transactions',
+    pageLabel: 'Approval Transactions',
+    actor: baru.pic || 'Admin Lokal',
+    actorRole: 'Requester',
+    actionType: 'create',
+    actionTitle: `Membuat approval (${flowMeta.shortLabel})`,
+    entityLabel: 'Persetujuan pengeluaran',
+    entityCode: baru.noPo ? `${baru.noPo}${baru.workcode ? ` · ${baru.workcode}` : ''}` : baru.id,
+    stageBadge: { label: stageBadgeLabelApproval(baru.stage), tone: 'emerald' },
+    fields,
+  });
+
   return baru;
 }
 
 export function updateApproval(id: string, patch: Partial<KartuApproval>): void {
+  const target = stateSnapshot.find((k) => k.id === id);
   const next = stateSnapshot.map((k) => (k.id === id ? { ...k, ...patch } : k));
   persistAndNotify(next);
+
+  if (typeof window !== 'undefined') {
+    void fetchOperasionalMutate('PATCH', `/approvals/${encodeURIComponent(id)}`, patch);
+  }
+
+  if (!target) return;
+  const fields: ActivityFieldChange[] = [];
+  if (patch.flowTransaksi && patch.flowTransaksi !== target.flowTransaksi) {
+    fields.push({
+      label: 'Flow Transaksi',
+      before: flowMetaApproval(target.flowTransaksi).shortLabel,
+      after: flowMetaApproval(patch.flowTransaksi).shortLabel,
+    });
+  }
+  if (patch.stage && patch.stage !== target.stage) {
+    fields.push({
+      label: 'Tahap',
+      before: stageMetaApproval(target.stage).label,
+      after: stageMetaApproval(patch.stage).label,
+    });
+  }
+  if (patch.amount !== undefined && patch.amount !== target.amount) {
+    fields.push({
+      label: 'Amount',
+      before: fmtRpLog(target.amount),
+      after: fmtRpLog(patch.amount),
+    });
+  }
+  if (patch.noPo !== undefined && patch.noPo !== target.noPo) {
+    fields.push({ label: 'No. PO', before: target.noPo ?? '—', after: patch.noPo || '—' });
+  }
+  if (patch.buktiBayarName && patch.buktiBayarName !== target.buktiBayarName) {
+    fields.push({ label: 'Bukti Bayar', before: target.buktiBayarName ?? '—', after: patch.buktiBayarName });
+  }
+  if (patch.invoiceName && patch.invoiceName !== target.invoiceName) {
+    fields.push({ label: 'Invoice', before: target.invoiceName ?? '—', after: patch.invoiceName });
+  }
+  if (patch.mutasiName && patch.mutasiName !== target.mutasiName) {
+    fields.push({ label: 'Mutasi', before: target.mutasiName ?? '—', after: patch.mutasiName });
+  }
+
+  const nextStage = patch.stage ?? target.stage;
+  const isStageMove = Boolean(patch.stage && patch.stage !== target.stage);
+
+  catatAktivitas({
+    pageKey: '/modul/approval-transactions',
+    pageLabel: 'Approval Transactions',
+    actor: target.pic || 'Admin Lokal',
+    actorRole: 'Owner',
+    actionType: isStageMove ? 'stage' : 'update',
+    actionTitle: isStageMove
+      ? `Memindahkan approval ke ${stageMetaApproval(nextStage).label}`
+      : 'Memperbarui data persetujuan pengeluaran',
+    entityLabel: target.item || target.judul,
+    entityCode: target.noPo || target.workcode || target.id,
+    stageBadge: {
+      label: stageBadgeLabelApproval(nextStage),
+      tone: isStageMove ? 'blue' : 'amber',
+    },
+    fields: fields.length > 0 ? fields : [{ label: 'Status', after: 'Diperbarui' }],
+  });
 }
 
 export function toggleMaterialDatangApproval(
@@ -857,26 +1167,56 @@ export function toggleMaterialDatangApproval(
   itemIdx: number,
   sudah: boolean
 ): void {
+  const target = stateSnapshot.find((k) => k.id === id);
+  const item = target?.materialItems?.[itemIdx];
+  const updatedItems = target?.materialItems
+    ? target.materialItems.map((m, i) => (i === itemIdx ? { ...m, datang: sudah } : m))
+    : undefined;
   const next = stateSnapshot.map((k) => {
-    if (k.id !== id || !k.materialItems) return k;
+    if (k.id !== id || !updatedItems) return k;
     return {
       ...k,
-      materialItems: k.materialItems.map((m, i) => (i === itemIdx ? { ...m, datang: sudah } : m)),
+      materialItems: updatedItems,
     };
   });
   persistAndNotify(next);
+
+  if (typeof window !== 'undefined' && updatedItems) {
+    void fetchOperasionalMutate('PATCH', `/approvals/${encodeURIComponent(id)}`, {
+      materialItems: updatedItems,
+    });
+  }
+
+  if (target && item) {
+    catatAktivitas({
+      pageKey: '/modul/approval-transactions',
+      pageLabel: 'Approval Transactions',
+      actor: target.pic || 'Admin Lokal',
+      actorRole: 'Gudang',
+      actionType: 'update',
+      actionTitle: sudah
+        ? 'Menandai item material sudah datang'
+        : 'Membatalkan status kedatangan material',
+      entityLabel: item.nama,
+      entityCode: target.noPo || item.kode || target.id,
+      stageBadge: { label: sudah ? 'DATANG' : 'MENUNGGU', tone: sudah ? 'emerald' : 'amber' },
+      fields: [
+        { label: 'Material', after: `${item.nama} (${item.varian})` },
+        { label: 'Status', before: sudah ? 'Belum datang' : 'Sudah datang', after: sudah ? 'Sudah datang' : 'Belum datang' },
+      ],
+    });
+  }
 }
 
 export function lanjutStageApproval(id: string): void {
   const target = stateSnapshot.find((k) => k.id === id);
   if (!target) return;
-  const berikut = stageBerikutnyaApproval(target.stage);
+  const flow = inferFlowDariPaymentType(target.paymentType, target.flowTransaksi);
+  const berikut = stageBerikutnyaUntukKartu(target.stage, flow);
   if (berikut) {
     updateApproval(id, { stage: berikut });
   } else {
-    persistAndNotify(
-      stateSnapshot.map((k) => (k.id === id ? selesaikanValidasiKartu(k) : k))
-    );
+    selesaikanValidasiApproval(id);
   }
 }
 
@@ -884,24 +1224,71 @@ export function selesaikanValidasiApproval(
   id: string,
   opsi?: { validatedBy?: string; mutasiName?: string | null; mutasiUrl?: string | null }
 ): void {
+  const target = stateSnapshot.find((k) => k.id === id);
+  const validatedKartu = target ? selesaikanValidasiKartu(target, opsi) : null;
   persistAndNotify(
-    stateSnapshot.map((k) => (k.id === id ? selesaikanValidasiKartu(k, opsi) : k))
+    stateSnapshot.map((k) => (k.id === id && validatedKartu ? validatedKartu : k))
   );
+  if (typeof window !== 'undefined' && validatedKartu) {
+    void fetchOperasionalMutate('PATCH', `/approvals/${encodeURIComponent(id)}`, {
+      stage: validatedKartu.stage,
+      tervalidasi: validatedKartu.tervalidasi,
+      validatedAt: validatedKartu.validatedAt,
+      validatedBy: validatedKartu.validatedBy,
+      mutasiName: validatedKartu.mutasiName,
+      materialItems: validatedKartu.materialItems,
+    });
+  }
+  if (target) {
+    catatAktivitas({
+      pageKey: '/modul/approval-transactions',
+      pageLabel: 'Approval Transactions',
+      actor: opsi?.validatedBy || 'Finance Livou',
+      actorRole: 'Finance',
+      actionType: 'stage',
+      actionTitle: 'Menyelesaikan validasi pembayaran',
+      entityLabel: target.item || target.judul,
+      entityCode: target.noPo || target.workcode || target.id,
+      stageBadge: { label: 'SELESAI', tone: 'emerald' },
+      fields: [
+        { label: 'Validasi', before: 'Menunggu', after: 'Tervalidasi' },
+        { label: 'Amount', after: fmtRpLog(target.amount) },
+        ...(opsi?.mutasiName ? [{ label: 'Mutasi Bank', after: opsi.mutasiName }] : []),
+      ],
+    });
+  }
 }
 
 export function resetApprovalDemo(): void {
   persistAndNotify([...KARTU_APPROVAL_CONTOH]);
 }
 
+function getSyncSnapshot(): StatusSinkronisasi {
+  return getStatusSinkronisasiGlobal();
+}
+
 export function useApprovalStore() {
   const approvals = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  const syncStatus = useSyncExternalStore(
+    subscribeStatusSinkronisasi,
+    getSyncSnapshot,
+    getSyncSnapshot
+  );
+
+  if (typeof window !== 'undefined' && !sudahCobaSyncApproval) {
+    sudahCobaSyncApproval = true;
+    void syncApprovalsFromSupabase();
+  }
+
   return {
     approvals,
+    syncStatus,
     tambahApproval,
     updateApproval,
     toggleMaterialDatangApproval,
     lanjutStageApproval,
     selesaikanValidasiApproval,
+    syncApprovalsFromSupabase,
     resetApprovalDemo,
   };
 }

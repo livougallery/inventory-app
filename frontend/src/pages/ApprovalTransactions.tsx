@@ -10,13 +10,18 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import {
+  FLOW_TRANSAKSI_APPROVAL,
   STAGE_APPROVAL,
+  flowMetaApproval,
+  inferFlowDariPaymentType,
   inisialApproval,
   ringkasDatangApproval,
   stageMetaApproval,
   useApprovalStore,
+  type FlowTransaksiId,
   type KartuApproval,
 } from '@/lib/approvalStore';
+import { SyncStatusBadge } from '@/components/SyncStatusBadge';
 import { formatTanggalPo } from '@/lib/materialPoHelpers';
 import { cn } from '@/lib/utils';
 import { Plus } from 'lucide-react';
@@ -38,6 +43,7 @@ interface BarisApprovalTabel extends KartuApproval {
   sub_jenis_label: string;
   material_ringkas: string;
   workcode_ringkas: string;
+  flow_label: string;
   stage_label: string;
   datang_sudah: number;
   datang_total: number;
@@ -104,6 +110,9 @@ function KartuApprovalItem({
 
   const tanggalTampil = formatTanggalPo(kartu.tglPo || kartu.tanggal);
   const inisial = inisialApproval(kartu.pic);
+  const flowMeta = flowMetaApproval(
+    inferFlowDariPaymentType(kartu.paymentType, kartu.flowTransaksi)
+  );
 
   return (
     <button
@@ -166,6 +175,17 @@ function KartuApprovalItem({
       </div>
 
       <div className="flex flex-wrap gap-1.5 pt-0.5">
+        <span
+          className={cn(
+            'inline-flex w-fit items-center rounded border px-1.5 py-0.5 text-[10px] font-medium',
+            flowMeta.badgeClass
+          )}
+        >
+          {flowMeta.shortLabel}
+          {flowMeta.skippedLabels.length > 0 && (
+            <span className="ml-1 opacity-75">· {flowMeta.steps.length} tahap</span>
+          )}
+        </span>
         <BadgeStatusApproval kartu={kartu} />
       </div>
 
@@ -185,33 +205,53 @@ function KartuApprovalItem({
 export default function ApprovalTransactions() {
   const {
     approvals,
+    syncStatus,
     tambahApproval,
     updateApproval,
     toggleMaterialDatangApproval,
     lanjutStageApproval,
     selesaikanValidasiApproval,
+    syncApprovalsFromSupabase,
   } = useApprovalStore();
 
   const [formTerbuka, setFormTerbuka] = useState(false);
   const [terbukaId, setTerbukaId] = useState<string | null>(null);
+  const [filterFlow, setFilterFlow] = useState<'semua' | FlowTransaksiId>('semua');
 
   const kartuTerbuka = useMemo(
     () => approvals.find((a) => a.id === terbukaId) ?? null,
     [approvals, terbukaId]
   );
 
+  const jumlahPerFlow = useMemo(() => {
+    const counts: Record<string, number> = { semua: approvals.length };
+    for (const f of FLOW_TRANSAKSI_APPROVAL) counts[f.id] = 0;
+    for (const k of approvals) {
+      const f = inferFlowDariPaymentType(k.paymentType, k.flowTransaksi);
+      counts[f] = (counts[f] ?? 0) + 1;
+    }
+    return counts;
+  }, [approvals]);
+
+  const approvalsTersaring = useMemo(() => {
+    if (filterFlow === 'semua') return approvals;
+    return approvals.filter(
+      (k) => inferFlowDariPaymentType(k.paymentType, k.flowTransaksi) === filterFlow
+    );
+  }, [approvals, filterFlow]);
+
   const perStage = useMemo(() => {
     const grouped: Record<string, KartuApproval[]> = {};
     for (const s of STAGE_APPROVAL) {
       grouped[s.id] = [];
     }
-    for (const item of approvals) {
+    for (const item of approvalsTersaring) {
       if (grouped[item.stage]) {
         grouped[item.stage].push(item);
       }
     }
     return grouped;
-  }, [approvals]);
+  }, [approvalsTersaring]);
 
   const existingNoPos = useMemo(
     () => approvals.map((a) => a.noPo).filter((n): n is string => Boolean(n)),
@@ -221,7 +261,7 @@ export default function ApprovalTransactions() {
   // Data baris untuk Tab Table List (gabungan seluruh PO Material & Transaksi Approval)
   const barisTabel = useMemo<BarisApprovalTabel[]>(
     () =>
-      approvals.map((k) => {
+      approvalsTersaring.map((k) => {
         const ringkas = ringkasDatangApproval(k);
         const materialRingkas =
           k.materialItems && k.materialItems.length > 0
@@ -239,6 +279,9 @@ export default function ApprovalTransactions() {
         ]
           .filter(Boolean)
           .join(' • ');
+        const flowMeta = flowMetaApproval(
+          inferFlowDariPaymentType(k.paymentType, k.flowTransaksi)
+        );
 
         return {
           ...k,
@@ -247,6 +290,7 @@ export default function ApprovalTransactions() {
           sub_jenis_label: subJenis || '—',
           material_ringkas: materialRingkas,
           workcode_ringkas: wcList.join(', ') || '—',
+          flow_label: flowMeta.shortLabel,
           stage_label: stageMetaApproval(k.stage).label,
           datang_sudah: ringkas.sudah,
           datang_total: ringkas.totalBaris,
@@ -254,7 +298,7 @@ export default function ApprovalTransactions() {
           status_validasi: k.tervalidasi ? 'Tervalidasi' : 'Menunggu',
         };
       }),
-    [approvals]
+    [approvalsTersaring]
   );
 
   const columns = useMemo<KolomPratinjau<BarisApprovalTabel>[]>(
@@ -289,6 +333,13 @@ export default function ApprovalTransactions() {
         label: 'Workcode',
         value: (r) => r.workcode_ringkas,
         lebar: 'max-w-64',
+      },
+      {
+        key: 'flow',
+        label: 'Flow Transaksi',
+        value: (r) => r.flow_label,
+        jenis: 'badge',
+        filterOptions: FLOW_TRANSAKSI_APPROVAL.map((f) => f.shortLabel),
       },
       {
         key: 'stage',
@@ -345,14 +396,76 @@ export default function ApprovalTransactions() {
           </p>
         </div>
 
-        <Button
+        <div className="flex flex-wrap items-center gap-2">
+          <SyncStatusBadge
+            status={syncStatus}
+            onRefresh={() => void syncApprovalsFromSupabase()}
+          />
+          <Button
+            type="button"
+            className="rounded-full px-5"
+            onClick={() => setFormTerbuka(true)}
+          >
+            <Plus className="mr-1.5 size-4" />
+            Create Approval
+          </Button>
+        </div>
+      </div>
+
+      {/* Flow Transaksi Filter Strip */}
+      <div
+        className="flex flex-wrap items-center gap-1.5"
+        role="group"
+        aria-label="Filter flow transaksi"
+      >
+        <button
           type="button"
-          className="rounded-full px-5"
-          onClick={() => setFormTerbuka(true)}
+          aria-pressed={filterFlow === 'semua'}
+          onClick={() => setFilterFlow('semua')}
+          className={cn(
+            'inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap',
+            filterFlow === 'semua'
+              ? 'border-foreground bg-foreground text-background'
+              : 'border-border bg-background text-muted-foreground hover:bg-muted/60 hover:text-foreground'
+          )}
         >
-          <Plus className="mr-1.5 size-4" />
-          Create Approval
-        </Button>
+          <span>Semua Flow</span>
+          <span
+            className={cn(
+              'tabular-nums text-[11px]',
+              filterFlow === 'semua' ? 'text-background/80' : 'text-muted-foreground'
+            )}
+          >
+            {jumlahPerFlow.semua ?? 0}
+          </span>
+        </button>
+        {FLOW_TRANSAKSI_APPROVAL.map((f) => {
+          const aktif = filterFlow === f.id;
+          return (
+            <button
+              key={f.id}
+              type="button"
+              aria-pressed={aktif}
+              onClick={() => setFilterFlow(f.id)}
+              className={cn(
+                'inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap',
+                aktif
+                  ? 'border-foreground bg-foreground text-background'
+                  : 'border-border bg-background text-muted-foreground hover:bg-muted/60 hover:text-foreground'
+              )}
+            >
+              <span>{f.shortLabel}</span>
+              <span
+                className={cn(
+                  'tabular-nums text-[11px]',
+                  aktif ? 'text-background/80' : 'text-muted-foreground'
+                )}
+              >
+                {jumlahPerFlow[f.id] ?? 0}
+              </span>
+            </button>
+          );
+        })}
       </div>
 
       <Tabs defaultValue="papan">

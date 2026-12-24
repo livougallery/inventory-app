@@ -17,6 +17,8 @@ import {
   useApprovalStore,
 } from '@/lib/approvalStore';
 import FormApprovalBaru from '@/pages/approval-transactions/FormApprovalBaru';
+import { ReceiveQrScanner } from './ReceiveQrScanner';
+import { catatAktivitas } from '@/lib/activityLogStore';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
@@ -4300,6 +4302,75 @@ function SeksiReceive({
             </div>
           </div>
 
+          {sumber === 'production' && (
+            <ReceiveQrScanner
+              workcode={kartu.workcode}
+              judulKartu={kartu.productName}
+              baris={baris}
+              datang={draft?.datang ?? form.datang}
+              onApplyScan={(hasil) => {
+                const dasar: Kedatangan = draft ?? form;
+                const isi = { ...dasar.datang, [hasil.kunci]: hasil.nilaiBaru };
+                const baru = { ...dasar, datang: isi };
+                if (draft) aksi?.simpanKedatangan(kartu, baru);
+                else setForm(baru);
+
+                catatAktivitas({
+                  pageKey: '/modul/production-fulfillment',
+                  pageLabel: 'Production Fulfillment',
+                  actor: dasar.dicatatOleh || 'Lia Wulandari',
+                  actorRole: 'Gudang',
+                  actionType: 'scan_qr',
+                  actionTitle: 'Mencatat penerimaan via scan QR',
+                  entityLabel: `${kartu.productName} · Receive`,
+                  entityCode: kartu.workcode,
+                  stageBadge: {
+                    label: hasil.melebihiPlan ? 'OVER PLAN' : 'RECEIVE',
+                    tone: hasil.melebihiPlan ? 'amber' : 'emerald',
+                  },
+                  fields: [
+                    { label: 'Varian', after: `${hasil.warna} / ${hasil.ukuran}` },
+                    { label: 'Jumlah Scan', after: `+${hasil.qtyTambah} pcs` },
+                    {
+                      label: 'Datang Sekarang',
+                      before: `${hasil.nilaiSebelum} pcs`,
+                      after: `${hasil.nilaiBaru} pcs`,
+                    },
+                    { label: 'Sisa Varian', after: `${hasil.sisaSetelah} pcs` },
+                  ],
+                });
+              }}
+              onUndoScan={(kunci, nilaiSebelum, meta) => {
+                const dasar: Kedatangan = draft ?? form;
+                const isi = { ...dasar.datang };
+                if (nilaiSebelum === undefined) delete isi[kunci];
+                else isi[kunci] = nilaiSebelum;
+                const baru = { ...dasar, datang: isi };
+                if (draft) aksi?.simpanKedatangan(kartu, baru);
+                else setForm(baru);
+
+                catatAktivitas({
+                  pageKey: '/modul/production-fulfillment',
+                  pageLabel: 'Production Fulfillment',
+                  actor: dasar.dicatatOleh || 'Lia Wulandari',
+                  actorRole: 'Gudang',
+                  actionType: 'update',
+                  actionTitle: 'Membatalkan hasil scan QR penerimaan',
+                  entityLabel: `${kartu.productName} · Receive`,
+                  entityCode: kartu.workcode,
+                  stageBadge: { label: 'BATAL SCAN', tone: 'amber' },
+                  fields: [
+                    { label: 'Varian', after: `${meta.warna} / ${meta.ukuran}` },
+                    {
+                      label: 'Datang Sekarang',
+                      after: `${nilaiSebelum ?? 0} pcs`,
+                    },
+                  ],
+                });
+              }}
+            />
+          )}
+
           <TabelPenerimaan
             baris={baris}
             sumber={sumber}
@@ -4394,6 +4465,27 @@ function SeksiReceive({
                     status: 'final',
                   };
                   aksi?.simpanKedatangan(kartu, isi);
+                  const totalDatangBaru = Object.values(isi.datang).reduce(
+                    (sum, val) => sum + (Number(val) || 0),
+                    0
+                  );
+                  catatAktivitas({
+                    pageKey: '/modul/production-fulfillment',
+                    pageLabel: 'Production Fulfillment',
+                    actor: isi.dicatatOleh || 'Admin Lokal',
+                    actorRole: 'Gudang',
+                    actionType: 'create',
+                    actionTitle: `Menyimpan penerimaan Receipt #${isi.urut}`,
+                    entityLabel: `${kartu.productName} (${sumber === 'production' ? 'Production' : 'White Label'})`,
+                    entityCode: kartu.workcode,
+                    stageBadge: { label: 'RECEIVE', tone: 'emerald' },
+                    fields: [
+                      { label: 'Receipt', after: `#${isi.urut}` },
+                      { label: 'Tanggal', after: isi.tanggal },
+                      { label: 'Total Datang', after: `${totalDatangBaru} pcs` },
+                      { label: 'Lokasi Terima', after: 'Gudang (Livou HQ Office)' },
+                    ],
+                  });
                   setDraftBaru(false);
                   // Formulir berikutnya kedatangan BARU dengan id baru —
                   // buktinya tidak boleh mengait ke receipt yang barusan final.

@@ -222,7 +222,10 @@ export const KATEGORI_VENDOR: Record<string, { value: string; label: string }[]>
 /** Alur transaksi pembayaran. */
 export const FLOW_TRANSAKSI = [
   { value: 'livou_transfer', label: 'Livou Transfer' },
+  { value: 'saldo_shopee', label: 'Saldo Shopee' },
   { value: 'reimbursement', label: 'Reimbursement' },
+  { value: 'deposit_cash', label: 'Deposit Cash' },
+  { value: 'saldo_lalamove', label: 'Saldo Lalamove' },
 ] as const;
 
 /** Solusi bila jumlah pcs real tidak sesuai rencana. Boleh kosong. */

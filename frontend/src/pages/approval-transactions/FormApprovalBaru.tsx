@@ -1,14 +1,19 @@
 import { useMemo, useRef, useState, type FormEvent } from 'react';
 import { Button } from '@/components/ui/button';
 import {
+  FLOW_TRANSAKSI_APPROVAL,
   KARTU_APPROVAL_CONTOH,
   OPSI_DIVISION,
   OPSI_MAIN_CATEGORY,
   OPSI_PAYMENT_TYPE,
   OPSI_SUB_CATEGORY,
   OPSI_TYPE,
+  flowMetaApproval,
   hitungAmountApproval,
+  inferFlowDariPaymentType,
+  stageMetaApproval,
   todayIsoApproval,
+  type FlowTransaksiId,
   type InputApprovalBaru,
   type KartuApproval,
 } from '@/lib/approvalStore';
@@ -28,7 +33,7 @@ import {
   todayIsoDate,
   type GrupMaterialNota,
 } from '@/lib/materialPoHelpers';
-import { ChevronDown, FileCheck2, Upload, X } from 'lucide-react';
+import { ArrowRight, ChevronDown, FileCheck2, Upload, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import DetailMaterialNotaEditor from './DetailMaterialNotaEditor';
 
@@ -101,6 +106,9 @@ export default function FormApprovalBaru({
     return '';
   });
   const [paymentType, setPaymentType] = useState(nilaiAwal?.paymentType || 'Transfer');
+  const [flowTransaksi, setFlowTransaksi] = useState<FlowTransaksiId>(() =>
+    inferFlowDariPaymentType(nilaiAwal?.paymentType, nilaiAwal?.flowTransaksi)
+  );
   const [notes, setNotes] = useState(nilaiAwal?.notes || '');
   const [invoiceName, setInvoiceName] = useState<string | null>(nilaiAwal?.invoiceName ?? null);
   const [invoiceUrl, setInvoiceUrl] = useState<string | null>(nilaiAwal?.invoiceUrl ?? null);
@@ -243,6 +251,7 @@ export default function FormApprovalBaru({
       pricePerQty: isMaterial ? undefined : Math.round(pricePerQtyAngka),
       amount: effectiveAmount,
       paymentType,
+      flowTransaksi,
       notes: notes.trim(),
       pic,
       invoiceName,
@@ -558,49 +567,123 @@ export default function FormApprovalBaru({
           </div>
         )}
 
-        {/* Row 5: Payment type | PIC */}
-        <div className="space-y-1.5">
-          <label htmlFor="apr-payment-type" className="block text-xs font-medium text-muted-foreground">
-            Payment type
-          </label>
-          <div className="relative">
-            <select
-              id="apr-payment-type"
-              value={paymentType}
-              onChange={(e) => setPaymentType(e.target.value)}
-              className={PILL_SELECT}
-            >
-              {OPSI_PAYMENT_TYPE.map((opt) => (
-                <option key={opt} value={opt}>
-                  {opt}
-                </option>
-              ))}
-            </select>
-            <ChevronDown className="pointer-events-none absolute top-1/2 right-3.5 size-4 -translate-y-1/2 text-muted-foreground" />
+        {/* Row 5: Flow Transaksi | Payment type | PIC */}
+        <div className="grid gap-4 sm:col-span-2 sm:grid-cols-3">
+          <div className="space-y-1.5">
+            <label htmlFor="apr-flow-transaksi" className="block text-xs font-medium text-muted-foreground">
+              Flow Transaksi
+            </label>
+            <div className="relative">
+              <select
+                id="apr-flow-transaksi"
+                value={flowTransaksi}
+                onChange={(e) => {
+                  const nextFlow = e.target.value as FlowTransaksiId;
+                  setFlowTransaksi(nextFlow);
+                  setPaymentType(flowMetaApproval(nextFlow).defaultPaymentType);
+                }}
+                className={PILL_SELECT}
+              >
+                {FLOW_TRANSAKSI_APPROVAL.map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.label}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown className="pointer-events-none absolute top-1/2 right-3.5 size-4 -translate-y-1/2 text-muted-foreground" />
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <label htmlFor="apr-payment-type" className="block text-xs font-medium text-muted-foreground">
+              Payment type
+            </label>
+            <div className="relative">
+              <select
+                id="apr-payment-type"
+                value={paymentType}
+                onChange={(e) => {
+                  const nextPay = e.target.value;
+                  setPaymentType(nextPay);
+                  const inferred = inferFlowDariPaymentType(nextPay);
+                  setFlowTransaksi(inferred);
+                }}
+                className={PILL_SELECT}
+              >
+                {OPSI_PAYMENT_TYPE.map((opt) => (
+                  <option key={opt} value={opt}>
+                    {opt}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown className="pointer-events-none absolute top-1/2 right-3.5 size-4 -translate-y-1/2 text-muted-foreground" />
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <label htmlFor="apr-pic" className="block text-xs font-medium text-muted-foreground">
+              PIC
+            </label>
+            <div className="relative">
+              <select
+                id="apr-pic"
+                value={pic}
+                onChange={(e) => setPic(e.target.value)}
+                className={PILL_SELECT}
+              >
+                {!picOptions.includes(pic) && <option value={pic}>{pic}</option>}
+                {picOptions.map((p) => (
+                  <option key={p} value={p}>
+                    {p}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown className="pointer-events-none absolute top-1/2 right-3.5 size-4 -translate-y-1/2 text-muted-foreground" />
+            </div>
           </div>
         </div>
 
-        <div className="space-y-1.5">
-          <label htmlFor="apr-pic" className="block text-xs font-medium text-muted-foreground">
-            PIC
-          </label>
-          <div className="relative">
-            <select
-              id="apr-pic"
-              value={pic}
-              onChange={(e) => setPic(e.target.value)}
-              className={PILL_SELECT}
+        {/* Live Flow Preview Strip */}
+        {(() => {
+          const fm = flowMetaApproval(flowTransaksi);
+          return (
+            <div
+              data-testid="flow-preview-strip"
+              className="sm:col-span-2 rounded-xl border border-border bg-muted/30 px-3.5 py-2.5 text-xs"
             >
-              {!picOptions.includes(pic) && <option value={pic}>{pic}</option>}
-              {picOptions.map((p) => (
-                <option key={p} value={p}>
-                  {p}
-                </option>
-              ))}
-            </select>
-            <ChevronDown className="pointer-events-none absolute top-1/2 right-3.5 size-4 -translate-y-1/2 text-muted-foreground" />
-          </div>
-        </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-semibold text-foreground mr-1">
+                  Alur ({fm.steps.length} tahap):
+                </span>
+                {fm.steps.map((stepId, i) => (
+                  <span key={stepId} className="inline-flex items-center gap-1.5">
+                    <span className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2 py-0.5 font-medium text-foreground">
+                      <span className="text-[10px] font-semibold text-muted-foreground tabular-nums">
+                        {i + 1}.
+                      </span>
+                      {stageMetaApproval(stepId).label}
+                    </span>
+                    {i < fm.steps.length - 1 && (
+                      <ArrowRight className="size-3 text-muted-foreground shrink-0" />
+                    )}
+                  </span>
+                ))}
+              </div>
+              {fm.skippedLabels.length > 0 ? (
+                <p className="mt-1.5 text-[11px] text-muted-foreground">
+                  Lewati otomatis:{' '}
+                  <span className="font-medium line-through decoration-muted-foreground/60">
+                    {fm.skippedLabels.join(', ')}
+                  </span>
+                  {' · '}
+                  {fm.shortDesc}
+                </p>
+              ) : (
+                <p className="mt-1.5 text-[11px] text-muted-foreground">{fm.shortDesc}</p>
+              )}
+            </div>
+          );
+        })()}
       </div>
 
       {/* Muncul otomatis saat Main category === MATERIAL */}

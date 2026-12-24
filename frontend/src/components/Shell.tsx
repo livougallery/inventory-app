@@ -19,9 +19,12 @@ import {
   TrendingUp,
   Scale,
   Boxes,
+  History,
 } from 'lucide-react';
 import { Separator } from '@/components/ui/separator';
 import { Button } from '@/components/ui/button';
+import { ActivityLogDrawer } from '@/components/ActivityLogDrawer';
+import { filterActivityLogs, useActivityLogStore } from '@/lib/activityLogStore';
 
 interface NavItem {
   path: string;
@@ -181,18 +184,40 @@ const navSections: NavSection[] = [
   ...sectionModelBaru,
 ];
 
+function resolvePageMeta(pathname: string): { key: string; label: string; section?: string } {
+  for (const section of navSections) {
+    for (const item of section.items) {
+      if (item.path === pathname) {
+        return {
+          key: item.path,
+          label: item.breadcrumb ?? item.label,
+          section: item.section,
+        };
+      }
+    }
+  }
+  const lastSeg = pathname.split('/').filter(Boolean).pop();
+  if (!lastSeg) return { key: '/', label: 'Dashboard' };
+  const label = lastSeg
+    .split('-')
+    .map((w) => (w ? w[0].toUpperCase() + w.slice(1) : ''))
+    .join(' ');
+  return { key: pathname, label };
+}
+
 export function Shell({ children }: { children: ReactNode }) {
   const location = useLocation();
   const [collapsed, setCollapsed] = useState(false);
+  const [activityOpen, setActivityOpen] = useState(false);
+  const { logs } = useActivityLogStore();
+  const pageMeta = resolvePageMeta(location.pathname);
+  const pageActivityCount = filterActivityLogs(logs, { pageKey: pageMeta.key }).length;
   // Papan kanban Production Fulfillment BUTUH tinggi pasti (permintaan
   // pemilik 2026-10-27: tiap stage scroll sendiri). Rantai `min-h-0` dari
   // halaman ke daftar kartu hanya bekerja bila ada leluhur bertinggi pasti:
   // tanpa itu papan tumbuh setinggi isinya dan yang scroll adalah halaman.
   // Karena itu HANYA di rute ini `main` dikunci setinggi viewport desktop
-  // (`md:h-dvh` + `flex-none`, supaya `flex-1` tidak mengabaikan tingginya)
-  // dan halaman lain tetap page-scroll seperti semula. Mobile sengaja tidak
-  // dikunci: header sticky + padding atasnya membuat tinggi viewport tidak
-  // langsung pakai, dan di sana page-scroll tetap berlaku.
+  // minus bar utilitas 44px (`md:h-[calc(100dvh-2.75rem)]` + `flex-none`).
 
   return (
     <div className="min-h-screen bg-background flex flex-col md:flex-row">
@@ -260,34 +285,77 @@ export function Shell({ children }: { children: ReactNode }) {
       </aside>
 
       {/* Mobile Header */}
-      <header className="md:hidden sticky top-0 z-50 h-14 flex items-center gap-2 border-b bg-card px-4">
+      <header className="md:hidden sticky top-0 z-40 h-14 flex items-center justify-between gap-2 border-b bg-card px-4">
         <div className="flex items-center gap-2 font-semibold">
           <ShoppingCart className="h-6 w-6 text-primary" />
           <span>Inventory</span>
         </div>
+        <Button
+          variant="outline"
+          size="sm"
+          className="h-8 gap-1.5 text-xs"
+          onClick={() => setActivityOpen(true)}
+          aria-label={`Buka Activity Log ${pageMeta.label}`}
+        >
+          <History className="h-3.5 w-3.5" />
+          <span>Activity Log</span>
+        </Button>
       </header>
 
-      {/* Main area: langsung isi halaman, tanpa bar atas. Tombol lipat
-          sidebar pindah ke header sidebar sendiri (di atas), supaya
-          sidebar yang terlipat tetap bisa dibuka lagi. */}
+      {/* Main area */}
       <div
         className={cn(
           'flex-1 min-w-0 flex flex-col transition-[padding] duration-200',
           collapsed ? 'md:pl-14' : 'md:pl-64'
         )}
       >
+        {/* Slim desktop utility bar with page breadcrumb + Activity Log trigger */}
+        <header className="hidden md:flex sticky top-0 z-30 h-11 shrink-0 items-center justify-between border-b bg-card/95 backdrop-blur px-6">
+          <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+            {pageMeta.section && (
+              <>
+                <span className="truncate">{pageMeta.section}</span>
+                <span className="text-border">/</span>
+              </>
+            )}
+            <span className="truncate font-medium text-foreground">{pageMeta.label}</span>
+          </div>
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-7 gap-1.5 px-2.5 text-xs font-medium"
+            onClick={() => setActivityOpen(true)}
+            aria-label={`Buka Activity Log ${pageMeta.label}`}
+          >
+            <History className="h-3.5 w-3.5 text-muted-foreground" />
+            <span>Activity Log</span>
+            {pageActivityCount > 0 && (
+              <span className="ml-0.5 rounded bg-muted px-1.5 py-0 text-[10px] font-semibold tabular-nums text-muted-foreground">
+                {pageActivityCount}
+              </span>
+            )}
+          </Button>
+        </header>
+
         {/* Page Content */}
         <main
           className={cn(
-            'flex min-w-0 flex-col p-4 pt-14 md:p-6 md:pt-4',
+            'flex min-w-0 flex-col p-4 pt-5 md:p-6 md:pt-5',
             location.pathname === '/modul/production-fulfillment'
-              ? 'min-h-0 md:h-dvh md:flex-none'
+              ? 'min-h-0 md:h-[calc(100dvh-2.75rem)] md:flex-none'
               : 'flex-1'
           )}
         >
           {children}
         </main>
       </div>
+
+      <ActivityLogDrawer
+        open={activityOpen}
+        onClose={() => setActivityOpen(false)}
+        pageKey={pageMeta.key}
+        pageLabel={pageMeta.label}
+      />
     </div>
   );
 }

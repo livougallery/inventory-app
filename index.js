@@ -121,6 +121,7 @@ function createApp(options = {}) {
   // (features/live-semua/sql/schema.sql) belum dijalankan pemilik, endpoint
   // ini menjawab 503 DDL_BELUM_JALAN — bukan data contoh.
   app.use('/api/live-semua', require('./features/live-semua/backend/routes'));
+  app.use('/api/operasional', require('./features/operasional/backend/routes'));
   app.use('/api', require('./routes/api'));
 
   // Authentication routes (handles login/register/logout)

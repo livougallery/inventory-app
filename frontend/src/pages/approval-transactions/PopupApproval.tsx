@@ -11,10 +11,13 @@ import {
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import {
-  STAGE_APPROVAL,
+  aksiLabelUntukKartu,
+  flowMetaApproval,
+  inferFlowDariPaymentType,
   ringkasDatangApproval,
-  stageBerikutnyaApproval,
+  stageBerikutnyaUntukKartu,
   stageMetaApproval,
+  stagesUntukFlow,
   type KartuApproval,
 } from '@/lib/approvalStore';
 import { formatTanggalPo } from '@/lib/materialPoHelpers';
@@ -75,13 +78,16 @@ export default function PopupApproval({
 }) {
   if (!kartu) return null;
 
-  const meta = stageMetaApproval(kartu.stage);
-  const nextStage = stageBerikutnyaApproval(kartu.stage);
+  const flow = inferFlowDariPaymentType(kartu.paymentType, kartu.flowTransaksi);
+  const flowMeta = flowMetaApproval(flow);
+  const activeStages = stagesUntukFlow(flow).map((id) => stageMetaApproval(id));
+  const nextStage = stageBerikutnyaUntukKartu(kartu.stage, flow);
+  const aksiLabel = aksiLabelUntukKartu(kartu.stage, flow);
   const currentIdx = Math.max(
     0,
-    STAGE_APPROVAL.findIndex((s) => s.id === kartu.stage)
+    activeStages.findIndex((s) => s.id === kartu.stage)
   );
-  const stepperValue = kartu.tervalidasi ? STAGE_APPROVAL.length + 1 : currentIdx + 1;
+  const stepperValue = kartu.tervalidasi ? activeStages.length + 1 : currentIdx + 1;
   const workcodeList = kartu.workcodes?.length
     ? kartu.workcodes
     : kartu.workcode
@@ -106,7 +112,7 @@ export default function PopupApproval({
               indicators={{ completed: <Check className="size-3" aria-hidden /> }}
             >
               <StepperNav className="flex gap-1">
-                {STAGE_APPROVAL.map((s, i) => (
+                {activeStages.map((s, i) => (
                   <StepperItem key={s.id} step={i + 1} className="relative shrink-0">
                     <StepperTrigger
                       aria-label={s.label}
@@ -117,7 +123,7 @@ export default function PopupApproval({
                         {s.label}
                       </StepperTitle>
                     </StepperTrigger>
-                    {i < STAGE_APPROVAL.length - 1 && (
+                    {i < activeStages.length - 1 && (
                       <StepperSeparator className="mx-1.5 min-w-8 flex-1 data-[state=completed]:bg-primary" />
                     )}
                   </StepperItem>
@@ -131,6 +137,21 @@ export default function PopupApproval({
           <DialogTitle className="text-lg font-semibold text-foreground">
             {kartu.noPo ? `${kartu.noPo} — ${kartu.vendor}` : kartu.judul}
           </DialogTitle>
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <span
+              className={cn(
+                'inline-flex items-center rounded border px-2 py-0.5 text-[11px] font-medium',
+                flowMeta.badgeClass
+              )}
+            >
+              Flow: {flowMeta.shortLabel} ({activeStages.length} tahap)
+            </span>
+            {flowMeta.skippedLabels.length > 0 && (
+              <span className="text-xs text-muted-foreground">
+                Melewati: {flowMeta.skippedLabels.join(', ')}
+              </span>
+            )}
+          </div>
         </DialogHeader>
 
         <div className="space-y-4">
@@ -159,7 +180,10 @@ export default function PopupApproval({
               label="Type & Division"
               value={`${kartu.type} · ${kartu.division}`}
             />
-            <DetailField label="Payment Type" value={kartu.paymentType} />
+            <DetailField
+              label="Payment Type & Flow"
+              value={`${kartu.paymentType} · ${flowMeta.shortLabel}`}
+            />
 
             <DetailField
               label="Category"
@@ -360,7 +384,7 @@ export default function PopupApproval({
                   className="rounded-full px-5"
                   onClick={() => onLanjutStage(kartu.id)}
                 >
-                  {meta.aksiLabel}
+                  {aksiLabel}
                   <ArrowRight className="ml-1.5 size-4" />
                 </Button>
               ) : (

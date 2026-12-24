@@ -121,7 +121,7 @@ test('PO Material baru dari Approval Transactions otomatis menambah raw material
   assert.equal(tencel.nilaiStok, 5500000);
 });
 
-test('buatCatatanBalancing & terapkanBatchBalancing menghitung selisih positif/negatif dan menolak input tidak valid', () => {
+test('buatCatatanBalancing & terapkanBatchBalancing mendukung stock opname berkali-kali termasuk selisih 0 dan melacak tanggal & PIC', () => {
   const posisi = hitungPosisiRawMaterial(
     KARTU_APPROVAL_CONTOH,
     RIWAYAT_BALANCING_AWAL,
@@ -134,9 +134,27 @@ test('buatCatatanBalancing & terapkanBatchBalancing menghitung selisih positif/n
     (p) => p.materialKey === buatMaterialKey('MT-AK-011', 'Kancing Kaca', 'Merah')
   )!;
 
-  // Input negatif atau sama dengan sistem harus mengembalikan null
+  assert.equal(crepe.jumlahOpname, 1);
+  assert.equal(crepe.lastBalancedDate, '2026-09-25');
+  assert.equal(crepe.lastBalancedBy, 'Jan Chun Siong');
+
+  // Input negatif tetap ditolak, tetapi stok sama (selisih 0 / Seimbang) tetap tercatat
   assert.equal(buatCatatanBalancing(crepe, -5, 'Stock Opname', 'Siong'), null);
-  assert.equal(buatCatatanBalancing(crepe, crepe.stokTersedia, 'Stock Opname', 'Siong'), null);
+  const catatanSeimbang = buatCatatanBalancing(
+    crepe,
+    crepe.stokTersedia,
+    'Stock Opname',
+    'Lina Wijaya',
+    'Sesuai rak',
+    new Date('2026-09-29T09:15:00'),
+    'bal-seimbang-1',
+    '2026-09-29'
+  );
+  assert.ok(catatanSeimbang);
+  assert.equal(catatanSeimbang.selisih, 0);
+  assert.equal(catatanSeimbang.nilaiSelisih, 0);
+  assert.equal(catatanSeimbang.tanggal, '2026-09-29');
+  assert.equal(catatanSeimbang.pic, 'Lina Wijaya');
 
   const now = new Date('2026-10-01T10:30:00');
   const batch = terapkanBatchBalancing(
@@ -153,8 +171,9 @@ test('buatCatatanBalancing & terapkanBatchBalancing menghitung selisih positif/n
         catatan: 'Tambahan dari rak cadangan',
       },
     },
-    'Jan Chun Siong',
-    now
+    'Samuel Hartono',
+    now,
+    '2026-10-01'
   );
 
   assert.equal(batch.length, 2);
@@ -166,16 +185,21 @@ test('buatCatatanBalancing & terapkanBatchBalancing menghitung selisih positif/n
   assert.equal(recAcc.selisih, 15);
   assert.equal(recAcc.nilaiSelisih, 15 * 800);
 
-  // Setelah batch diterapkan ke riwayat, posisi stok tersedia harus langsung sama dengan stok fisik baru
+  // Setelah opname ke-2 dan ke-3 diterapkan, jumlahOpname bertambah & tanggal/PIC terbaru terupdate
   const posisiSesudah = hitungPosisiRawMaterial(
     KARTU_APPROVAL_CONTOH,
-    [...batch, ...RIWAYAT_BALANCING_AWAL],
+    [...batch, catatanSeimbang, ...RIWAYAT_BALANCING_AWAL],
     SEED_RAW_MATERIAL
   );
   const crepeSesudah = posisiSesudah.find((p) => p.materialKey === crepe.materialKey)!;
   const kancingSesudah = posisiSesudah.find((p) => p.materialKey === kancing.materialKey)!;
   assert.equal(crepeSesudah.stokTersedia, 88);
+  assert.equal(crepeSesudah.jumlahOpname, 3);
+  assert.equal(crepeSesudah.lastBalancedDate, '2026-10-01');
+  assert.equal(crepeSesudah.lastBalancedBy, 'Samuel Hartono');
   assert.equal(kancingSesudah.stokTersedia, 205);
+  assert.equal(kancingSesudah.jumlahOpname, 2);
+  assert.equal(kancingSesudah.lastBalancedBy, 'Samuel Hartono');
 });
 
 test('hitungRingkasanDashboardRawMaterial & daftarInboundPoRawMaterial merangkum KPI dan mengurutkan alert habis di atas', () => {
